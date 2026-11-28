@@ -72,7 +72,8 @@ static size_t schermo_base = 0;             // lunghezza del testo della rispost
 // Sblocco (28/11/2026): niente piu' griglia del gesto. `sbloccato` governa solo lo schermo (tasti Stato, Blocca, Aggiorna e
 // il pannello delle risposte): chi decide e' il PC, che rifiuta "stato" e "aggiorna" da bloccato e accetta la voce sempre.
 // Lo scrivono il dialogo, la voce e il compito di LVGL: volatile. `scade_s`: la mezzanotte detta dal PC (secondi), 0 = non detta.
-#define TESTO_BLOCCATO "Bloccato. Tieni premuto BOOT\ne di' la frase di sblocco"
+// Lo schermo di blocco non suggerisce il meccanismo (29/11/2026): dice solo come si parla.
+#define TESTO_BLOCCATO "Tieni premuto BOOT e parla"
 static volatile bool sbloccato = false;
 static volatile int64_t scade_s = 0;
 // Batteria: letta ogni LETTURA_BATTERIA_OGNI giri della riga di stato (un giro = 2 s, quindi ogni 30 s): assoluta, la
@@ -952,23 +953,16 @@ static bool chiedi_stato_voce(char *risposta)
         cJSON_Delete(r);
         return false;
     }
-    // Sblocco con la frase (28/11/2026, PROTOCOLLO.md del PC). "ok": questo messaggio ha sbloccato fino a mezzanotte, e la
-    // risposta e' quella di sempre. "no": non cominciava con la frase; il lavoro e' finito e la spiegazione sta in
-    // risposta (o nota): resta nel pannello fino a Chiudi, senza la trascrizione (puo' essere di chiunque abbia l'orologio).
-    // "scollegato": troppi tentativi, il PC ha dimenticato l'orologio.
+    // Sblocco (28/11/2026, PROTOCOLLO.md del PC). "ok": questo messaggio ha sbloccato fino a mezzanotte, e la risposta e' quella
+    // di sempre. "no": rifiutato; il lavoro e' finito e sullo schermo va SOLO il testo del PC in `nota` (29/11/2026: niente
+    // spiegazioni ne' conteggi locali, ne' la trascrizione). "scollegato": il PC ha dimenticato l'orologio.
     cJSON *sb = cJSON_GetObjectItemCaseSensitive(r, "sblocco");
     const char *sblocco = cJSON_IsString(sb) ? sb->valuestring : "";
     if (strcmp(sblocco, "no") == 0 || strcmp(sblocco, "scollegato") == 0) {
         const bool via = strcmp(sblocco, "scollegato") == 0;
-        cJSON *spiega = cJSON_GetObjectItemCaseSensitive(r, "risposta");
-        if (!cJSON_IsString(spiega) || !spiega->valuestring[0]) spiega = cJSON_GetObjectItemCaseSensitive(r, "nota");
-        cJSON *rim = cJSON_GetObjectItemCaseSensitive(r, "rimasti");
-        int k = snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s",
-                         via ? "Orologio scollegato: va riabbinato col cavo"
-                             : cJSON_IsString(spiega) && spiega->valuestring[0] ? spiega->valuestring
-                             : "Bloccato: il primo messaggio del giorno comincia con la frase di sblocco");
-        if (!via && cJSON_IsNumber(rim) && k > 0 && k < RISPOSTA_VOCE_CAP)
-            snprintf(schermo_voce + k, RISPOSTA_VOCE_CAP + 64 - (size_t)k, "\n\n(tentativi rimasti: %d)", rim->valueint);
+        cJSON *nota_pc = cJSON_GetObjectItemCaseSensitive(r, "nota");
+        snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s",
+                 via ? "Orologio scollegato: va riabbinato col cavo" : cJSON_IsString(nota_pc) ? nota_pc->valuestring : "");
         schermo_base = strlen(schermo_voce);
         ascoltabile = false;
         sbloccato = false;
@@ -980,7 +974,7 @@ static bool chiedi_stato_voce(char *risposta)
         bsp_display_unlock();
         mostra_voce(schermo_voce, true);
         stato_voce(via ? "" : TESTO_BLOCCATO, false);
-        telemetria_errore("sblocco", via ? "scollegato" : "frase mancante");   // solo l'esito, mai cio' che e' stato detto
+        telemetria_errore("sblocco", via ? "scollegato" : "rifiutato");   // solo l'esito, mai cio' che e' stato detto
         vibra(250);
         cJSON_Delete(r);
         return false;
