@@ -1,6 +1,7 @@
 
 
 #pragma once
+#include <stdbool.h>
 #include "esp_lcd_types.h"
 
 /* LCD color formats */
@@ -106,6 +107,16 @@ esp_err_t bsp_display_backlight_on(void);
  *      - ESP_ERR_INVALID_ARG   Parameter error
  */
 esp_err_t bsp_display_backlight_off(void);
+
+/**
+ * @brief AGGIUNTA smart-AI (25/11/2026), non nel firmware di fabbrica: pannello AMOLED a riposo o sveglio
+ * sleep=true: DISPOFF (0x28) e SLPIN (0x10), poi 120 ms; sleep=false: SLPOUT (0x11), 120 ms, DISPON (0x29).
+ * Da chiamare col blocco di LVGL preso e la luminosita' a zero; il contenuto si ridisegna dopo il risveglio.
+ * @return
+ *      - ESP_OK                On success
+ *      - ESP_ERR_INVALID_STATE Display not initialized
+ */
+esp_err_t bsp_display_sleep(bool sleep);
 
 #ifdef __cplusplus
 }

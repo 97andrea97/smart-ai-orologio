@@ -188,11 +188,39 @@ static void aggiorna_bloccato(void)
     if (pannello_voce && !(abbinato && sbloccato) && !pannello_fisso) visibile(pannello_voce, false);
 }
 
+// Schermo spento davvero (passo 2 del piano batteria, 25/11/2026; riportato sul codice del 29/11/2026). Prima lo spegnimento
+// era solo luminosita' a zero: il pannello restava acceso e LVGL ridisegnava ogni 2 s la riga di stato. Ora, spegnendo:
+// luminosita' a zero, pannello a riposo (bsp_display_sleep, aggiunta nostra al pacchetto della scheda, components/LEGGIMI.md)
+// e LVGL senza ridisegni (lv_display_enable_invalidation, lv_display.h di LVGL 9.5.0: le etichette cambiano solo in
+// memoria). Riaccendendo: pannello sveglio, riga di stato aggiornata, tutto da ridisegnare e solo dopo la luce (niente
+// lampo dell'immagine vecchia); la luce la accende ridisegnato() a fine ridisegno (LV_EVENT_REFR_READY, nel compito di
+// LVGL), e se l'evento non arriva veglia la accende dopo LUCE_RISERVA_MS.
+// Il riposo e il risveglio del pannello tengono il blocco di LVGL per circa 120 ms (bsp_display_sleep): per questo il
+// registratore (`orecchio`) non prende mai quel blocco mentre registra (continua_registrazione) e BOOT ascolta subito anche a
+// schermo spento; la fascia "Ti ascolto" la scrive veglia.
+// Il touch resta acceso apposta: e' lui che sveglia col tocco (velo). Il pacchetto non espone il suo handle e il driver
+// esp_lcd_touch_ft5x06 non ha enter_sleep; il chip va gia' da solo in scansione rada dopo 2 s senza tocchi.
+// Se il pannello non risponde al comando, lo si scrive nel registro e si va avanti come prima (solo luce a zero).
+#define LUCE_RISERVA_MS 300
+static volatile bool luce_al_ridisegno = false;   // vero fra il risveglio del pannello e la luce accesa
+
+static void ridisegnato(lv_event_t *e)   // evento del display, nel compito di LVGL: blocco gia' preso
+{
+    (void)e;
+    if (!luce_al_ridisegno) return;
+    luce_al_ridisegno = false;
+    bsp_display_backlight_on();
+}
+
 static void accendi_bloccato(void)
 {
     if (!schermo_spento) return;
+    if (bsp_display_sleep(false) != ESP_OK) ESP_LOGW(TAG, "pannello: risveglio non riuscito");
+    lv_display_enable_invalidation(NULL, true);
     lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
-    bsp_display_backlight_on();
+    aggiorna_bloccato();                      // ora e batteria di adesso, non di quando si e' spento
+    lv_obj_invalidate(lv_screen_active());
+    luce_al_ridisegno = true;                 // la luce la accende ridisegnato(), a schermo ridisegnato
     lv_display_trigger_activity(NULL);
     acceso_dal = adesso_ms();
     schermo_spento = false;
@@ -202,8 +230,11 @@ static void accendi_bloccato(void)
 static void spegni_bloccato(void)
 {
     if (schermo_spento) return;
+    luce_al_ridisegno = false;   // spento prima del ridisegno: la luce resta spenta
     lv_obj_remove_flag(velo, LV_OBJ_FLAG_HIDDEN);
     bsp_display_backlight_off();
+    lv_display_enable_invalidation(NULL, false);
+    if (bsp_display_sleep(true) != ESP_OK) ESP_LOGW(TAG, "pannello: riposo non riuscito");
     acceso_ms += adesso_ms() - acceso_dal;
     schermo_spento = true;
 }
@@ -767,6 +798,7 @@ static void disegna(void)
     lv_obj_add_flag(velo, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(velo, tocco_velo, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
+    lv_display_add_event_cb(lv_display_get_default(), ridisegnato, LV_EVENT_REFR_READY, NULL);   // luce al risveglio
 }
 
 // ---- dialogo col PC ----------------------------------------------------------------------------------
@@ -951,16 +983,18 @@ static bool leggi_boot(void) { return filtra_boot(&filtro_voce); }
 
 // Mentre registra (compito `orecchio`): BOOT ancora giu'? Alla prima chiamata, coi microfoni gia' aperti, una vibrazione breve
 // dice che ascolta; poi ogni secondo circa aggiorna i secondi sullo schermo (e lo tiene acceso).
+// Dal 29/11/2026 (schermo spento davvero) qui non si prende il blocco di LVGL: il risveglio del pannello lo tiene circa 120 ms,
+// piu' dei 60 ms di audio che i buffer dei microfoni tengono, e si perderebbe l'inizio. Si scrive solo `ascolto_s`; la fascia e
+// il risveglio dello schermo li fa veglia (ogni VEGLIA_PASSO_MS).
 static uint32_t inizio_registrazione = 0, ultimo_secondo = 0;
+static volatile int32_t ascolto_s = -1;   // secondi della registrazione in corso, -1 = nessuna
 static bool continua_registrazione(void)
 {
     uint32_t s = (adesso_ms() - inizio_registrazione) / 1000;
     if (s != ultimo_secondo) {
         if (ultimo_secondo == UINT32_MAX) vibra(40);
         ultimo_secondo = s;
-        char riga[64];
-        snprintf(riga, sizeof riga, "Ti ascolto... %lu s\nRilascia BOOT per inviare", (unsigned long)s);
-        stato_voce(riga, true);
+        ascolto_s = (int32_t)s;
     }
     return filtra_boot(&filtro_orecchio);
 }
@@ -1430,6 +1464,7 @@ static void orecchio(void *arg)
             ponte_chiudi();
             n = voce_registra(pcm, max, continua_registrazione);
         }
+        ascolto_s = -1;
         g->n = n;
         __sync_synchronize();
         g->finito = true;
@@ -1637,6 +1672,7 @@ static void veglia(void *arg)
 {
     (void)arg;
     bool boot_prima = false;
+    int32_t ascolto_mostrato = -1;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(VEGLIA_PASSO_MS));
         bool pwr = batteria_tasto_pwr();
@@ -1647,7 +1683,23 @@ static void veglia(void *arg)
         if (pwr && !schermo_spento) spegni_bloccato();
         // BOOT riaccende senza vibrare: la vibrazione e' quella di `orecchio`, quando i microfoni ascoltano davvero.
         else if ((pwr || boot_premuto) && schermo_spento) { accendi_bloccato(); if (pwr) vibra(30); }
-        else if (!schermo_spento && lv_display_get_inactive_time(NULL) > SCHERMO_SPENTO_DOPO_MS) spegni_bloccato();
+        // Mentre si scarica un aggiornamento non si spegne da solo (27/11/2026, passo 2): l'avanzamento lo riaccenderebbe a ogni
+        // 10% e chi aggiorna guarda. PWR lo spegne lo stesso. Mentre registra nemmeno: la fascia dice da quanto ascolta.
+        else if (!schermo_spento && !scarico_in_corso && ascolto_s < 0 && lv_display_get_inactive_time(NULL) > SCHERMO_SPENTO_DOPO_MS) spegni_bloccato();
+        // La fascia della registrazione (la scrive solo veglia, vedi continua_registrazione): riaccende lo schermo se serve.
+        const int32_t a = ascolto_s;
+        if (a >= 0 && a != ascolto_mostrato) {
+            if (schermo_spento) accendi_bloccato();
+            lv_label_set_text_fmt(etichetta_messaggio, "Ti ascolto... %ld s\nRilascia BOOT per inviare", (long)a);
+            lv_display_trigger_activity(NULL);
+        }
+        ascolto_mostrato = a;
+        // Riserva: se l'evento di fine ridisegno non e' arrivato, la luce si accende lo stesso (vedi accendi_bloccato).
+        if (luce_al_ridisegno && !schermo_spento && adesso_ms() - acceso_dal > LUCE_RISERVA_MS) {
+            luce_al_ridisegno = false;
+            ESP_LOGW(TAG, "pannello: luce accesa dalla riserva, ridisegno non segnalato");
+            bsp_display_backlight_on();
+        }
         bsp_display_unlock();
     }
 }
@@ -1676,7 +1728,8 @@ static void ritocco(void *arg)
             mai_rapportato = false;
             spedisci("{\"t\":\"batteria\"}");
         }
-        cambiato_dal_cavo();
+        // A schermo spento la riga di stato non si tocca: la aggiorna accendi_bloccato al risveglio (passo 2).
+        if (!schermo_spento) cambiato_dal_cavo();
         // Schermata dell'assistente (29/11/2026): il punto quando serve (punto_da_chiedere) e ogni PUNTO_OGNI_MS a schermo acceso,
         // sbloccato e con la wifi; mai mentre la voce lavora (si riprova al giro dopo). Poi il "visto".
         const uint32_t t = adesso_ms();

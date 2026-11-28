@@ -579,6 +579,40 @@ esp_err_t bsp_display_backlight_on(void)
     ESP_LOGI(TAG, "Backlight on");
     return bsp_display_brightness_set(100);
 }
+
+/* AGGIUNTA smart-AI (25/11/2026), l'unica rispetto alla copia di fabbrica (components/LEGGIMI.md).
+ * Pannello a riposo a schermo spento: con la sola luminosita' a zero il controllore SH8601 resta acceso.
+ * panel_handle e io_handle sono privati di questo file, quindi la funzione sta qui.
+ * DISPOFF/DISPON con esp_lcd_panel_disp_on_off, la stessa chiamata di bsp_display_new; SLPIN/SLPOUT con
+ * esp_lcd_panel_io_tx_param e la codifica QSPI di bsp_display_brightness_set (0x02 << 24 | comando << 8), perche'
+ * il driver waveshare/esp_lcd_sh8601 2.0.0 non implementa disp_sleep (solo disp_on_off). 120 ms dopo SLPOUT come
+ * lcd_init_cmds ({0x11, ..., 120}); 120 ms anche dopo SLPIN, cosi' un risveglio subito dopo non arriva troppo presto. */
+esp_err_t bsp_display_sleep(bool sleep)
+{
+    if (panel_handle == NULL || io_handle == NULL)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint32_t lcd_cmd = sleep ? 0x10 : 0x11;
+    lcd_cmd &= 0xff;
+    lcd_cmd <<= 8;
+    lcd_cmd |= 0x02 << 24;
+    if (sleep)
+    {
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(panel_handle, false), TAG, "AMOLED display off failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, NULL, 0), TAG, "AMOLED sleep in failed");
+        vTaskDelay(pdMS_TO_TICKS(120));
+        ESP_LOGI(TAG, "AMOLED sleep in");
+    }
+    else
+    {
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, NULL, 0), TAG, "AMOLED sleep out failed");
+        vTaskDelay(pdMS_TO_TICKS(120));
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(panel_handle, true), TAG, "AMOLED display on failed");
+        ESP_LOGI(TAG, "AMOLED sleep out");
+    }
+    return ESP_OK;
+}
 #if LVGL_VERSION_MAJOR >= 9
 static void rounder_event_cb(lv_event_t *e)
 {
