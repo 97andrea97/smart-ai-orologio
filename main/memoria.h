@@ -39,3 +39,10 @@ bool memoria_togli_rete(const char *ssid);
 // Si scrive solo quando cambia. false se non c'e' ancora.
 bool memoria_ultima_rete(char *ssid, size_t cap);
 void memoria_imposta_ultima_rete(const char *ssid);
+// Modalita' dell'orologio (29/11/2026, tasto in alto a sinistra): come avvisa quando arriva una risposta. Silenzioso: niente
+// vibrazione e niente lettura; Vibrazione: una vibrazione, la lettura a richiesta (Ascolta); Volume: legge da solo.
+#define MODALITA_SILENZIOSO 0
+#define MODALITA_VIBRAZIONE 1
+#define MODALITA_VOLUME     2
+int memoria_modalita(void);            // MODALITA_VIBRAZIONE se non salvata
+void memoria_imposta_modalita(int m);

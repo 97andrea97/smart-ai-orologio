@@ -81,9 +81,3 @@ void voce_giro_chiudi(voce_giro_t *g);
 // raggiunti, silenzio finche' ne arrivano altri; con *finito vero non ne arrivano piu' e si chiude. NULL, NULL: tutto pronto.
 bool voce_riproduci(const int16_t *pcm, size_t campioni, const volatile size_t *pronti, const volatile bool *finito,
                     bool (*continua)(void));
-// Prova dell'altoparlante (26/11/2026), indipendente da PC, wifi, ponte e sblocco: un tono di 1000 Hz per 1 s, generato qui,
-// con la stessa apertura del bus e lo stesso pilota di voce_riproduci. In `esito` (testo per lo schermo, su piu' righe) il
-// codice di ogni passo del pilota, il livello del piedino dell'amplificatore (PA) e alcuni registri del chip ES8311.
-// true se tutti i passi del pilota sono andati a buon fine: il suono vero lo giudica chi ascolta. Va chiamata dallo stesso
-// compito che registra e riproduce (usano lo stesso buffer e gli stessi codec).
-bool voce_prova_suono(char *esito, size_t cap);

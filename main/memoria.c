@@ -176,3 +176,22 @@ bool memoria_togli_rete(const char *ssid)
     nvs_close(h);
     return tolta;
 }
+
+// Modalita' dell'orologio (29/11/2026): 0 Silenzioso, 1 Vibrazione, 2 Volume (MODALITA_* in memoria.h). Una chiave u8 nello
+// stesso spazio; di partenza Vibrazione. Un valore fuori elenco vale come non salvato.
+int memoria_modalita(void)
+{
+    nvs_handle_t h;
+    uint8_t m = MODALITA_VIBRAZIONE;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "modalita", &m); nvs_close(h); }
+    return m <= MODALITA_VOLUME ? (int)m : MODALITA_VIBRAZIONE;
+}
+
+void memoria_imposta_modalita(int m)
+{
+    nvs_handle_t h;
+    if (m < MODALITA_SILENZIOSO || m > MODALITA_VOLUME || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "modalita", (uint8_t)m);
+    nvs_commit(h);
+    nvs_close(h);
+}

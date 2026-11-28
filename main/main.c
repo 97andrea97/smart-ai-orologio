@@ -59,10 +59,16 @@ static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NU
 // La fascia di stato: due righe del carattere da 18 px, e un testo piu' lungo si accorcia con "..." (il testo intero va al PC, telemetria.c).
 #define FASCIA_ALTEZZA 44
 #define FASCIA_MAX_CAR 72
-// Prova dell'altoparlante (26/11/2026): il tasto "Prova suono" sta sempre in vista, anche da bloccato, e il suo esito va nello stesso
-// pannello. Da bloccato il pannello si richiudeva da solo (aggiorna_bloccato): con pannello_fisso resta fino a Chiudi.
+// Da bloccato il pannello si richiude da solo (aggiorna_bloccato): con pannello_fisso resta fino a Chiudi (un rifiuto del PC).
 static volatile bool pannello_fisso = false;
-static volatile bool prova_suono_richiesta = false;
+// Modalita' (29/11/2026, al posto di "Prova suono"): il tasto in alto a sinistra passa a giro Silenzioso -> Vibrazione -> Volume,
+// salvata in NVS (memoria.c). Decide come avvisa una risposta: Volume la legge da sola, le altre mostrano "Ascolta" (che chiede
+// la lettura a `parla`, ascolta_richiesta). La scrive il compito di LVGL, la legge la voce.
+static volatile int modalita = MODALITA_VIBRAZIONE;
+static volatile bool ascolta_richiesta = false;
+static volatile bool ascoltabile = false;   // la risposta mostrata ha la voce pronta sul PC (campo audio): Ascolta funziona
+static lv_obj_t *tasto_modalita_testo = NULL, *tasto_ascolta = NULL;
+static size_t schermo_base = 0;             // lunghezza del testo della risposta, senza le righe sulla voce aggiunte dopo
 // Sblocco (28/11/2026): niente piu' griglia del gesto. `sbloccato` governa solo lo schermo (tasti Stato, Blocca, Aggiorna e
 // il pannello delle risposte): chi decide e' il PC, che rifiuta "stato" e "aggiorna" da bloccato e accetta la voce sempre.
 // Lo scrivono il dialogo, la voce e il compito di LVGL: volatile. `scade_s`: la mezzanotte detta dal PC (secondi), 0 = non detta.
@@ -106,11 +112,11 @@ typedef struct { char json[96]; } richiesta_t;
 
 static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
-// Vero mentre l'orologio lavora per la voce (BOOT premuto, invio, attesa della risposta, scaricamento, ascolto) o suona la prova: la
+// Vero mentre l'orologio lavora per la voce (BOOT premuto, invio, attesa della risposta, scaricamento, ascolto): la
 // telemetria (telemetria.c) aspetta che finisca, cosi' non apre connessioni mentre servono memoria e tempo ai microfoni e
 // all'altoparlante. Lo scrive solo il compito della voce (parla).
 static volatile bool voce_occupata = false;
-// Vero mentre `parla` usa l'altoparlante (risposta letta, prova suono): microfoni e altoparlante sono lo stesso codec, e
+// Vero mentre `parla` usa l'altoparlante (risposta letta): microfoni e altoparlante sono lo stesso codec, e
 // `orecchio` aspetta che si chiuda prima di registrare (28/11/2026).
 static volatile bool audio_in_uso = false;
 // Vero mentre si scarica un aggiornamento: la schermata Wifi (wifi_schermo.c) non si apre, fermerebbe la rete.
@@ -287,18 +293,37 @@ static void mostra_voce(const char *testo, bool sveglia)
 static volatile bool ferma_ascolto = false;   // la risposta letta (piu' sotto, "risposta a voce"): Chiudi la ferma
 static void tocco_chiudi_voce(lv_event_t *e) { (void)e; ferma_ascolto = true; pannello_fisso = false; visibile(pannello_voce, false); }   // callback di LVGL: blocco gia' preso
 
-// Tasto "Prova suono" (callback di LVGL, blocco gia' preso): il tono lo suona il compito dell'audio (parla), lo stesso che registra
-// e ascolta, cosi' non si sovrappone a loro. Qui solo la richiesta e il pannello aperto subito, per vedere che il tocco e' arrivato.
-static void tocco_prova_suono(lv_event_t *e)
+static const char *nome_modalita(int k)
+{
+    return k == MODALITA_SILENZIOSO ? "Silenzioso" : k == MODALITA_VOLUME ? "Volume" : "Vibrazione";
+}
+
+// Tasto della modalita' (callback di LVGL, blocco gia' preso): la successiva, salvata subito. Il segno: niente in Silenzioso,
+// una vibrazione in Vibrazione, una breve in Volume (che poi si sente).
+static void tocco_modalita(lv_event_t *e)
 {
     (void)e;
+    const int k = modalita == MODALITA_SILENZIOSO ? MODALITA_VIBRAZIONE : modalita == MODALITA_VIBRAZIONE ? MODALITA_VOLUME : MODALITA_SILENZIOSO;
+    modalita = k;
+    memoria_imposta_modalita(k);
+    lv_label_set_text(tasto_modalita_testo, nome_modalita(k));
+    if (k == MODALITA_VIBRAZIONE) vibra(90);
+    else if (k == MODALITA_VOLUME) vibra(30);
+}
+
+// Ascolta (callback di LVGL, blocco gia' preso): la lettura la fa `parla`, il compito che usa l'altoparlante.
+static void tocco_ascolta(lv_event_t *e)
+{
+    (void)e;
+    if (!ascoltabile) return;
     vibra(30);
-    pannello_fisso = true;
-    lv_label_set_text(testo_voce, "Prova suono: tra un attimo senti un tono (1000 Hz, 1 secondo)...");
-    visibile(etichetta_tempi, false);   // la prova prende il posto dell'ultima risposta: i suoi tempi non le appartengono
-    visibile(pannello_voce, true);
-    lv_obj_scroll_to_y(pannello_voce, 0, LV_ANIM_OFF);
-    prova_suono_richiesta = true;
+    ascolta_richiesta = true;
+}
+
+// Il tasto Ascolta sotto la risposta. Col blocco di LVGL preso.
+static void mostra_ascolta_bloccato(bool si)
+{
+    if (tasto_ascolta) visibile(tasto_ascolta, si);
 }
 
 static void cambiato_dal_cavo(void)
@@ -372,20 +397,20 @@ static void disegna(void)
     lv_label_set_text(etichetta_ora, "--:--");
     lv_obj_align(etichetta_ora, LV_ALIGN_TOP_MID, 0, 32);
 
-    // Prova suono (26/11/2026): in alto a sinistra, accanto all'ora, sempre in vista (da bloccato e da sbloccato, anche non abbinato):
-    // non copre i tasti. Colore diverso dagli altri tasti perche' e' una prova, non un comando.
-    lv_obj_t *prova = lv_button_create(schermo);
-    lv_obj_set_size(prova, 124, 46);
-    lv_obj_align(prova, LV_ALIGN_TOP_LEFT, 10, 38);
-    lv_obj_set_style_radius(prova, 23, 0);
-    lv_obj_set_style_bg_color(prova, lv_color_hex(0x9A5B12), 0);
-    lv_obj_add_event_cb(prova, tocco_prova_suono, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *prova_testo = lv_label_create(prova);
-    lv_label_set_text(prova_testo, "Prova suono");
-    lv_obj_set_style_text_font(prova_testo, &lv_font_montserrat_16, 0);
-    lv_obj_center(prova_testo);
+    // Modalita' (29/11/2026, dove stava "Prova suono"): in alto a sinistra, accanto all'ora, sempre in vista. 46 px di altezza
+    // (almeno 44: un dito). Il nome per intero, non un'icona.
+    lv_obj_t *mod = lv_button_create(schermo);
+    lv_obj_set_size(mod, 124, 46);
+    lv_obj_align(mod, LV_ALIGN_TOP_LEFT, 10, 38);
+    lv_obj_set_style_radius(mod, 23, 0);
+    lv_obj_set_style_bg_color(mod, lv_color_hex(0x9A5B12), 0);
+    lv_obj_add_event_cb(mod, tocco_modalita, LV_EVENT_CLICKED, NULL);
+    tasto_modalita_testo = lv_label_create(mod);
+    lv_label_set_text(tasto_modalita_testo, nome_modalita(modalita));
+    lv_obj_set_style_text_font(tasto_modalita_testo, &lv_font_montserrat_16, 0);
+    lv_obj_center(tasto_modalita_testo);
 
-    // Wifi (27/11/2026): in alto a destra, specchio di Prova suono, sempre in vista (anche bloccato e non abbinato: fuori
+    // Wifi (27/11/2026): in alto a destra, specchio della modalita', sempre in vista (anche bloccato e non abbinato: fuori
     // casa serve proprio quando non c'e' rete). Apre la schermata per aggiungere una rete (wifi_schermo.c).
     lv_obj_t *wifi = lv_button_create(schermo);
     lv_obj_set_size(wifi, 124, 46);
@@ -451,6 +476,9 @@ static void disegna(void)
     lv_label_set_long_mode(testo_voce, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(testo_voce, &lv_font_montserrat_18, 0);
     lv_label_set_text(testo_voce, "");
+    // Ascolta (29/11/2026): visibile solo quando la risposta mostrata ha la voce e non si e' letta da sola (modalita').
+    tasto_ascolta = bottone(pannello_voce, "Ascolta", tocco_ascolta);
+    lv_obj_add_flag(tasto_ascolta, LV_OBJ_FLAG_HIDDEN);
     bottone(pannello_voce, "Chiudi", tocco_chiudi_voce);
     lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
 
@@ -877,9 +905,12 @@ static const char *ascolta_risposta(void)
 }
 
 // La riga sotto la risposta mentre la voce arriva, e cosa e' andato storto (se qualcosa).
-static void ascolta(void)
+// `a_richiesta`: col tasto Ascolta (29/11/2026). I tempi del giro sono gia' andati al PC all'arrivo della risposta: qui solo
+// l'errore, se c'e'. Ogni lettura riparte dal testo della risposta (schermo_base): le righe sulla voce non si accumulano.
+static void ascolta(bool a_richiesta)
 {
-    const size_t cap = RISPOSTA_VOCE_CAP + 64, base = strlen(schermo_voce);
+    const size_t cap = RISPOSTA_VOCE_CAP + 64, base = schermo_base < cap ? schermo_base : strlen(schermo_voce);
+    schermo_voce[base] = 0;
     ferma_ascolto = false;
     snprintf(schermo_voce + base, cap - base, "\n\n(voce in arrivo...)");
     mostra_voce(schermo_voce, false);
@@ -894,7 +925,7 @@ static void ascolta(void)
     mostra_tempi(true);
     // E al PC: tempi del giro e, se la voce non e' andata, l'errore com'e' scritto qui sopra.
     if (esito) telemetria_errore("audio", esito);
-    tempi_telemetria(esito ? TELEMETRIA_VOCE_ERRORE : ascolto_fermato ? TELEMETRIA_VOCE_INTERROTTA : TELEMETRIA_VOCE_SUONATA);
+    if (!a_richiesta) tempi_telemetria(esito ? TELEMETRIA_VOCE_ERRORE : ascolto_fermato ? TELEMETRIA_VOCE_INTERROTTA : TELEMETRIA_VOCE_SUONATA);
 }
 
 // Una richiesta di stato. Torna true se bisogna continuare a chiedere.
@@ -938,11 +969,14 @@ static bool chiedi_stato_voce(char *risposta)
                              : "Bloccato: il primo messaggio del giorno comincia con la frase di sblocco");
         if (!via && cJSON_IsNumber(rim) && k > 0 && k < RISPOSTA_VOCE_CAP)
             snprintf(schermo_voce + k, RISPOSTA_VOCE_CAP + 64 - (size_t)k, "\n\n(tentativi rimasti: %d)", rim->valueint);
+        schermo_base = strlen(schermo_voce);
+        ascoltabile = false;
         sbloccato = false;
         scade_s = 0;
         pannello_fisso = true;   // da bloccato il pannello si richiuderebbe da solo (aggiorna_bloccato)
         bsp_display_lock(0);
         visibile(etichetta_tempi, false);   // i tempi del giro prima non appartengono a questo esito
+        mostra_ascolta_bloccato(false);
         bsp_display_unlock();
         mostra_voce(schermo_voce, true);
         stato_voce(via ? "" : TESTO_BLOCCATO, false);
@@ -985,25 +1019,34 @@ static bool chiedi_stato_voce(char *risposta)
     // 26/11/2026: con la risposta pronta, e se il PC la ha letta e Silenzioso e' spento, la si ascolta dall'altoparlante.
     // Quando non si ascolta, lo schermo dice perche' (prima non diceva niente, e "il PC non la manda" non si distingueva da
     // "l'altoparlante e' muto").
-    cJSON *parla_pc = cJSON_GetObjectItemCaseSensitive(r, "parla");
-    bool parla = fine && con_risposta && cJSON_IsTrue(parla_pc);
+    // La voce (29/11/2026): c'e' se il PC l'ha preparata (`audio`; `parla` solo per un PC di prima, che non mandava `audio`).
+    // Chi decide se leggerla e' la modalita' dell'orologio, non `parla` (che riflette il Silenzioso del telefono). Volume: la
+    // legge da sola; Vibrazione e Silenzioso: tasto Ascolta.
+    schermo_base = strlen(schermo_voce);
+    const bool con_voce = fine && con_risposta
+        && (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio")) || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "parla")));
+    const int modo = modalita;
+    const bool parla = con_voce && modo == MODALITA_VOLUME;
     if (fine && voce_dal) ms_attesa = adesso_ms() - voce_dal;   // da quando l'invio e' finito a quando l'esito arriva
-    if (fine && con_risposta && !parla) {
-        const size_t cap = RISPOSTA_VOCE_CAP + 64, base = strlen(schermo_voce);
-        const char *perche = !parla_pc ? "il PC non dice parla: riavvia il servizio"
-                           : cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio")) ? "Silenzioso acceso nelle Impostazioni"
-                           : "la voce non e' pronta sul PC";
-        snprintf(schermo_voce + base, cap - base, "\n\n(senza voce: %s)", perche);
+    if (fine && con_risposta && !con_voce) {
+        const size_t cap = RISPOSTA_VOCE_CAP + 64;
+        snprintf(schermo_voce + schermo_base, cap - schermo_base, "\n\n(senza voce: la voce non e' pronta sul PC)");
+    }
+    if (fine) {
+        ascoltabile = con_voce;
+        bsp_display_lock(0);
+        mostra_ascolta_bloccato(con_voce && !parla);
+        bsp_display_unlock();
     }
     mostra_voce(schermo_voce, fine);
     if (fine) {
         stato_voce("", false);   // la risposta e' arrivata: la fascia non ripete piu' "al lavoro..."
         mostra_tempi(false);     // senza lo scarico: si aggiunge quando la voce e' scaricata (ascolta)
         if (!parla) tempi_telemetria(con_risposta ? TELEMETRIA_SENZA_VOCE : TELEMETRIA_SENZA_RISPOSTA);   // con la voce lo fa ascolta()
-        if (con_risposta) vibra_due(); else vibra(60);
+        if (modo != MODALITA_SILENZIOSO) { if (con_risposta) vibra_due(); else vibra(60); }
     }
     cJSON_Delete(r);
-    if (parla) { audio_in_uso = true; ascolta(); audio_in_uso = false; }
+    if (parla) { audio_in_uso = true; ascolta(false); audio_in_uso = false; }
     return !fine;
 }
 
@@ -1025,7 +1068,7 @@ static bool chiedi_stato_voce(char *risposta)
 #define PILA_ORECCHIO 6144
 #define POSTI_REGISTRAZIONE 2
 // Se BOOT arriva mentre suona una risposta, la ferma (continua_ascolto) e si aspetta che l'altoparlante sia chiuso: di solito
-// poche decine di ms; una prova suono dura 1 s. Assoluto: oltre, la pressione si dichiara persa invece di aspettare.
+// poche decine di ms. Assoluto: oltre, la pressione si dichiara persa invece di aspettare.
 #define ATTESA_AUDIO_LIBERO_MS 3000
 // Senza wifi l'audio registrato non si butta: si riprova finche' la wifi torna, fino a questo tempo. Assoluto e cautela
 // nostra: un messaggio a voce di piu' di dieci minuti fa probabilmente non serve piu' cosi' com'e'.
@@ -1115,6 +1158,10 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
 {
     int16_t *pcm = g->pcm;
     const size_t max = g->max;
+    ascoltabile = false;   // id_voce sta per cambiare: Ascolta della risposta di prima non vale piu'
+    bsp_display_lock(0);
+    mostra_ascolta_bloccato(false);
+    bsp_display_unlock();
     rete_statistiche(&rete_inizio_giro);   // da qui il giro: la rete che costa si legge per differenza (tempi_telemetria)
     ms_riproduzione = ms_primo_suono = 0;
     bps_su = bps_giu = 0;
@@ -1218,43 +1265,6 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     return true;
 }
 
-// ---- prova dell'altoparlante (26/11/2026) ------------------------------------------------------------------
-// Un tono generato qui (voce_prova_suono), senza PC, wifi, ponte ne' sblocco: suona ogni volta che si tocca "Prova suono".
-// L'esito del pilota resta nel pannello fino a Chiudi. All'avvio non suona piu' dal 26/11/2026: alle 15:37
-// (tono) e alle 15:51 (risposta letta) e' stato confermato che l'altoparlante funziona; per riavere il tono a ogni avvio, PROVA_SUONO_ALL_AVVIO a 1.
-#define PROVA_SUONO_ALL_AVVIO     0
-// All'avvio il tono aspetta il wifi, e se il programma e' appena arrivato (in prova) anche la prima risposta del PC: aprire l'I2S
-// prende circa 17 KB di memoria interna (vedi LEZIONI, microfoni) e non deve contendersi la memoria con la prima connessione sicura,
-// che dichiara buono il programma nuovo (25/11/2026: con il bus aperto prima del wifi un programma non arrivava a parlare col PC).
-// Senza wifi suona lo stesso dopo PROVA_AVVIO_ATTESA_MAX_MS: tempo di chi aspetta davanti all'orologio, assoluto.
-#define PROVA_AVVIO_DOPO_MS       3000
-#define PROVA_AVVIO_ATTESA_MAX_MS 45000
-static bool prova_avvio_fatta = false;
-static char esito_prova[360];
-
-static bool prova_avvio_pronta(void)
-{
-    if (!PROVA_SUONO_ALL_AVVIO || prova_avvio_fatta) return false;
-    // aggiorna_in_prova() legge lo stato dell'immagine dalla flash: si guarda ogni mezzo secondo, non a ogni giro del compito (10 ms).
-    static uint32_t ultimo_controllo = 0;
-    uint32_t t = adesso_ms();
-    if (t < PROVA_AVVIO_DOPO_MS || t - ultimo_controllo < 500) return false;
-    ultimo_controllo = t;
-    if (rete_fase() == RETE_COLLEGATA && !aggiorna_in_prova()) return true;
-    return t >= PROVA_AVVIO_ATTESA_MAX_MS;
-}
-
-static void esegui_prova_suono(void)
-{
-    prova_avvio_fatta = true;
-    pannello_fisso = true;
-    mostra_voce("Prova suono: tra un attimo senti un tono (1000 Hz, 1 secondo)...", true);
-    bool ok = voce_prova_suono(esito_prova, sizeof esito_prova);
-    mostra_voce(esito_prova, true);
-    if (!ok) telemetria_errore("prova", esito_prova);
-    vibra(ok ? 60 : 250);
-}
-
 static void parla(void *arg)
 {
     (void)arg;
@@ -1271,13 +1281,18 @@ static void parla(void *arg)
             if (posti[i].pieno && (!g || (int32_t)(posti[i].inizio - g->inizio) < 0)) g = &posti[i];
         }
         voce_occupata = g || segui || audio_in_uso;   // la telemetria aspetta (durante registra_e_manda resta vero)
-        // Prova suono (tasto sullo schermo o avvio): qui, nel compito che ascolta, e mai mentre si registra.
-        if (!g && (prova_suono_richiesta || prova_avvio_pronta())) {
-            prova_suono_richiesta = false;
-            voce_occupata = true;
-            audio_in_uso = true;
-            esegui_prova_suono();
-            audio_in_uso = false;
+        // Ascolta (29/11/2026): la risposta di id_voce letta a richiesta, qui nel compito che usa l'altoparlante, mai mentre si
+        // registra; stesso percorso della lettura automatica (voce_audio, suona mentre scarica), BOOT o Chiudi la fermano.
+        if (!g && ascolta_richiesta) {
+            ascolta_richiesta = false;
+            if (ascoltabile && id_voce[0]) {
+                voce_occupata = true;
+                audio_in_uso = true;
+                rete_veloce(true);
+                ascolta(true);
+                rete_veloce(false);
+                audio_in_uso = false;
+            }
             continue;
         }
         if (!g) {
@@ -1364,6 +1379,7 @@ void app_main(void)
     xTaskCreate(motore, "motore", 2048, NULL, 5, &compito_motore);
 
     memoria_avvia();
+    modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
     telemetria_avvia();   // la coda degli eventi per il PC, nella PSRAM; prima dei compiti che la riempiono
     richieste = xQueueCreate(4, sizeof(richiesta_t));
 
