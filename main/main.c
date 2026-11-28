@@ -1014,7 +1014,7 @@ static bool chiedi_stato_voce(char *risposta)
 // La connessione sicura si apre solo dopo i microfoni (prima il contrario aveva tolto memoria all'I2S, LEZIONI_OROLOGIO.md).
 // Ripiego: se un pezzo intermedio fallisce o il PC risponde "incompleto", tutto da capo come prima (voce_spedisci, giro
 // nuovo: il PC butta quello a meta'). Se fallisce l'ultimo pezzo no: il PC potrebbe averlo gia' preso (doppio messaggio).
-// BOOT ascolta subito (28/11/2026, Andrea: "fondamentale che premo boot e mi ascolta subito"). Prima la registrazione la
+// BOOT ascolta subito (richiesta del 28/11/2026: "fondamentale che premo boot e mi ascolta subito"). Prima la registrazione la
 // faceva partire `parla`, lo stesso compito che chiede lo stato delle risposte e le scarica: con uno scambio in corso (fino a
 // un minuto se la wifi non c'era) BOOT restava muto; da bloccato non registrava affatto; e ogni pressione creava un compito
 // nuovo, che poteva non trovare memoria. Ora un compito sempre acceso, `orecchio`, guarda solo BOOT e apre i microfoni al

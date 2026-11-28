@@ -1,4 +1,4 @@
-// Dal 28/11/2026 la schermata si apre sulle reti GIA' SALVATE (Andrea: "mi fa cercare altre anziche' usare quelle gia'
+// Dal 28/11/2026 la schermata si apre sulle reti GIA' SALVATE (richiesta: "mi fa cercare altre anziche' usare quelle gia'
 // salvate, dovrebbero esserci entrambe le opzioni"): nome e ultimo esito in parole, un tocco la prova subito e dice com'e'
 // andata; "Cerca nuove" porta alla scansione. Il giro della wifi si ferma (pausa) solo per la scansione e la password.
 // Schermata Wifi (27/11/2026): aggiungere una rete dallo schermo, senza cavo (prima si poteva solo dalla seriale, e fuori
