@@ -133,6 +133,10 @@ static void prova_rete(int i)
     wifi_config_t wc = { 0 };
     strncpy((char *)wc.sta.ssid, reti[i].ssid, sizeof wc.sta.ssid - 1);
     strncpy((char *)wc.sta.password, reti[i].password, sizeof wc.sta.password - 1);
+    // WPA3 (28/11/2026): gli hotspot dei telefoni Android recenti possono offrire solo WPA3 (SAE). Con l'impostazione di
+    // partenza (non specificata) la stazione usa un solo metodo per derivare la chiave; con BOTH accetta anche gli AP che
+    // chiedono hash-to-element. Campo sae_pwe_h2e di wifi_sta_config_t (esp_wifi_types_generic.h di ESP-IDF v5.5).
+    wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;   // CONFIG_ESP_WIFI_ENABLE_SAE_H2E e WPA3_SAE sono accesi di partenza (Kconfig di esp_wifi)
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     memset(&wc, 0, sizeof wc);   // la password non resta nella pila
     fase = RETE_IN_COLLEGAMENTO;
@@ -696,7 +700,7 @@ static int chiama(const char *url, const char *gettone, esp_http_client_method_t
     return stato;
 }
 
-static char senza_rete[48];
+static char senza_rete[96];
 
 const char *ponte_esito_testo(ponte_esito_t e)
 {
@@ -706,8 +710,15 @@ const char *ponte_esito_testo(ponte_esito_t e)
         case PONTE_SENZA_RETE:
             // "Nessuna rete wifi" solo se nessuna rete salvata e' in vista (27/11/2026); altrimenti il collegamento e' in
             // corso o rifiutato, e si dice con che codice (wifi_err_reason_t), che cosi' arriva anche al PC.
-            if (n_reti == 0 || viste_salvate == 0 || (viste_salvate < 0 && ultimo_rifiuto == 201)) return "Nessuna rete wifi";
-            snprintf(senza_rete, sizeof senza_rete, "Wifi non collegato (codice %d)", ultimo_rifiuto);
+            // Dal 28/11/2026 il motivo in parole (rete_motivo_parole), il codice solo se non si sa spiegare.
+            if (n_reti == 0) return "Nessuna rete wifi salvata: tocca Wifi";
+            if (viste_salvate == 0 || (viste_salvate < 0 && ultimo_rifiuto == WIFI_REASON_NO_AP_FOUND))
+                return "Nessuna rete salvata in vista: hotspot spento o a 5 GHz?";
+            {
+                const char *m = rete_motivo_parole(ultimo_rifiuto);
+                if (m) snprintf(senza_rete, sizeof senza_rete, "Wifi non collegato: %s", m);
+                else snprintf(senza_rete, sizeof senza_rete, "Wifi non collegato (codice %d)", ultimo_rifiuto);
+            }
             return senza_rete;
         case PONTE_PC_SPENTO: return "Il PC non e' collegato";
         case PONTE_RIFIUTATO: return "Orologio non riconosciuto: va riabbinato";

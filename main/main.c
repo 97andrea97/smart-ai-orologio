@@ -1181,7 +1181,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
         // aspetta gia' fino a un minuto, rete.c), per ATTESA_INVIO_MAX_MS al massimo. Intanto BOOT registra lo stesso.
         for (const uint32_t t_attesa = adesso_ms(); e == PONTE_SENZA_RETE && adesso_ms() - t_attesa < ATTESA_INVIO_MAX_MS;) {
             char attesa[80];
-            snprintf(attesa, sizeof attesa, "%s: tengo %ld s di audio e lo mando appena c'e' la wifi", ponte_esito_testo(e), n / VOCE_HZ);
+            snprintf(attesa, sizeof attesa, "Audio tenuto (%ld s), riprovo. %s", n / VOCE_HZ, ponte_esito_testo(e));
             stato_voce(attesa, false);
             vTaskDelay(pdMS_TO_TICKS(2000));
             memset(risposta, 0, RISPOSTA_VOCE_CAP);
