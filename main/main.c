@@ -87,6 +87,21 @@ static volatile int64_t scade_s = 0;
 // l'orologio vibra UNA volta quando scende sotto la soglia. E' gia' una percentuale della capacita': 20% e' il consiglio
 // comune per le batterie al litio (ricaricare prima di scendere oltre).
 #define BATTERIA_BASSA_PERCENTO 20
+// Cura della batteria (27/11/2026, riportata sul codice del 29/11/2026: avviso sotto il 20%, spegnimento al 10%). Le percentuali
+// sono quelle del misuratore dell'AXP2101 (registro 0xA4, batteria.c), le stesse della riga di stato e di "batt" al PC.
+// Avviso: scritta sullo schermo e vibrazione UNA volta per discesa (in ogni modalita': e' la batteria, non una risposta); si
+// riarma in carica o risalendo a BATTERIA_RIARMO_PERCENTO (5 punti sopra: una percentuale che balla fra 20 e 21 non ripete).
+#define BATTERIA_RIARMO_PERCENTO   (BATTERIA_BASSA_PERCENTO + 5)
+// Spegnimento: a BATTERIA_SPEGNI_PERCENTO o sotto, non in carica e senza cavo, per BATTERIA_SPEGNI_LETTURE letture di fila
+// (una ogni 30 s, LETTURA_BATTERIA_OGNI), mai prima di BATTERIA_SPEGNI_DOPO_MS dall'avvio e mai mentre si scarica un
+// aggiornamento: una lettura sbagliata non spegne, e un orologio riacceso col cavo resta acceso. BATTERIA_SPEGNI_MV_MAX: con la
+// tensione sopra (millivolt, registri 0x34-0x35) la cella e' tutt'altro che vuota e la percentuale e' sbagliata (una cella al
+// litio a 3,8 V e' intorno a meta').
+#define BATTERIA_SPEGNI_PERCENTO   10
+#define BATTERIA_SPEGNI_LETTURE    3
+#define BATTERIA_SPEGNI_DOPO_MS    60000
+#define BATTERIA_SPEGNI_MV_MAX     3800
+#define BATTERIA_SPEGNI_AVVISO_MS  4000   // il tempo di leggere "mi spengo"
 #define COLORE_STATO       0x9AA5B1
 #define COLORE_BATT_BASSA  0xE06C5A
 static int batt_percento = -1;
@@ -1704,6 +1719,39 @@ static void veglia(void *arg)
     }
 }
 
+// Cura della batteria (soglie in cima al file). Una chiamata per lettura della batteria (ritocco), con batt_mv gia' aggiornata.
+// La scritta dell'avviso aspetta che la voce, l'aggiornamento o la schermata Wifi lascino libera la riga del messaggio; la
+// vibrazione e la riga di stato rossa no.
+static void cura_batteria(int p, bool c)
+{
+    static bool avvisata = false;      // avviso gia' dato in questa discesa
+    static bool da_scrivere = false;   // scritta ancora da mostrare
+    static int di_fila = 0;            // letture di fila da batteria scarica
+    if (c || p >= BATTERIA_RIARMO_PERCENTO) { avvisata = false; da_scrivere = false; }
+    else if (p <= BATTERIA_BASSA_PERCENTO && !avvisata) { avvisata = true; da_scrivere = true; vibra(250); }
+    if (da_scrivere && !voce_occupata && !scarico_in_corso && !wifi_schermo_aperto()) {
+        char riga[48];
+        snprintf(riga, sizeof riga, "Batteria al %d%%: mettilo in carica", p);
+        messaggio(riga);
+        da_scrivere = false;
+    }
+
+    const bool scarica = !c && p <= BATTERIA_SPEGNI_PERCENTO && batt_mv <= BATTERIA_SPEGNI_MV_MAX && !batteria_cavo();
+    di_fila = (scarica && adesso_ms() >= BATTERIA_SPEGNI_DOPO_MS) ? di_fila + 1 : 0;
+    if (di_fila < BATTERIA_SPEGNI_LETTURE || scarico_in_corso) return;
+    ESP_LOGW(TAG, "batteria al %d%% (%d mV) per %d letture di fila: mi spengo", p, batt_mv, di_fila);
+    messaggio("Batteria scarica, mi spengo");
+    vibra(250);
+    vTaskDelay(pdMS_TO_TICKS(BATTERIA_SPEGNI_AVVISO_MS));
+    // Messo in carica mentre leggeva, o aggiornamento partito: si resta accesi.
+    int p2; bool c2;
+    di_fila = 0;   // se non si spegne si ricomincia a contare
+    if (scarico_in_corso || !batteria_leggi(&p2, &c2) || c2 || batteria_cavo()) { messaggio("Batteria scarica: resto acceso per ora"); return; }
+    batteria_spegni();
+    vTaskDelay(pdMS_TO_TICKS(1000));   // qui solo se l'AXP2101 non ha tagliato la corrente
+    errore_msg("batteria", "Spegnimento non riuscito: mettilo in carica");
+}
+
 // Ogni 2 secondi la riga di stato (wifi) si aggiorna da sola.
 static void ritocco(void *arg)
 {
@@ -1711,14 +1759,13 @@ static void ritocco(void *arg)
     for (int giro = 0;; giro++) {
         if (giro % LETTURA_BATTERIA_OGNI == 0) {
             int p; bool c;
+            int mv;
+            if (batteria_tensione(&mv)) batt_mv = mv;   // prima della percentuale: la cura guarda anche la tensione
             if (batteria_leggi(&p, &c)) {
-                bool era_bassa = batt_percento >= 0 && batt_percento <= BATTERIA_BASSA_PERCENTO;
-                if (!c && p <= BATTERIA_BASSA_PERCENTO && !era_bassa) vibra(250);   // una volta, quando scende sotto la soglia
                 batt_percento = p;
                 batt_in_carica = c;
+                cura_batteria(p, c);
             }
-            int mv;
-            if (batteria_tensione(&mv)) batt_mv = mv;
         }
         // Rapporto della batteria quando per BATTERIA_RAPPORTO_MS non e' partito niente (ogni messaggio porta gia' "batt"):
         // solo abbinato, col wifi collegato e con la batteria gia' letta. Il primo parte appena c'e' tutto: segna l'avvio.
