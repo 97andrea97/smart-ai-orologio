@@ -7,3 +7,5 @@
 void wifi_schermo_apri(void);
 // Vero mentre la schermata e' aperta; si legge da ogni compito.
 bool wifi_schermo_aperto(void);
+// Chiede di chiudere la schermata da un compito qualunque (BOOT, 28/11/2026): la chiude il suo timer di LVGL entro 100 ms.
+void wifi_schermo_chiudi_presto(void);

@@ -51,7 +51,7 @@ static dati_t *d = NULL;
 static lv_obj_t *fondo = NULL, *etichetta = NULL, *elenco = NULL, *campo = NULL;
 static lv_timer_t *timer = NULL;
 static volatile bool aperta = false;
-static azione_t richiesta = AZ_NIENTE;
+static volatile azione_t richiesta = AZ_NIENTE;   // la scrivono i tocchi e wifi_schermo_chiudi_presto (compito orecchio)
 static int indice = 0;
 static scansione_t scansione = SC_FERMA;
 static int tentativi = 0;
@@ -427,4 +427,11 @@ void wifi_schermo_apri(void)
     rete_pausa(true);
     timer = lv_timer_create(passo, PASSO_MS, NULL);
     vista_elenco(true);
+}
+
+// Da un altro compito (28/11/2026: BOOT registra subito anche con la schermata aperta): chiede la chiusura, che fa il timer di
+// LVGL col blocco preso (come il tasto Indietro), e la wifi riparte. Senza blocco e senza attese.
+void wifi_schermo_chiudi_presto(void)
+{
+    if (aperta) richiesta = AZ_CHIUDI;
 }

@@ -2,7 +2,8 @@
 //
 // Giro 2 (24/11/2026): abbinamento col cavo (seriale.c), wifi e ponte (rete.c), PIN sul tastierino.
 // Giro 3 (25/11/2026): aggiornamento via wifi (aggiorna.c), batteria, schermo che si spegne, ora; sblocco col gesto.
-// Voce (25/11/2026): da sbloccato, BOOT tenuto premuto registra, al rilascio l'audio va al PC (voce.c); poi l'orologio
+// Voce (25/11/2026): BOOT tenuto premuto registra (dal 28/11/2026 subito e in ogni caso, compito `orecchio`), al rilascio
+// l'audio va al PC (voce.c); poi l'orologio
 // chiede lo stato finche' arriva la risposta, che si legge nel pannello della voce e (26/11/2026) si ascolta
 // dall'altoparlante, con la voce preparata dal PC.
 // Nessun segreto nel codice: wifi, indirizzo del ponte, gettone e chiave delle buste li scrive la
@@ -109,6 +110,9 @@ static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTI
 // telemetria (telemetria.c) aspetta che finisca, cosi' non apre connessioni mentre servono memoria e tempo ai microfoni e
 // all'altoparlante. Lo scrive solo il compito della voce (parla).
 static volatile bool voce_occupata = false;
+// Vero mentre `parla` usa l'altoparlante (risposta letta, prova suono): microfoni e altoparlante sono lo stesso codec, e
+// `orecchio` aspetta che si chiuda prima di registrare (28/11/2026).
+static volatile bool audio_in_uso = false;
 // Vero mentre si scarica un aggiornamento: la schermata Wifi (wifi_schermo.c) non si apre, fermerebbe la rete.
 static volatile bool scarico_in_corso = false;
 
@@ -605,30 +609,36 @@ static void dialogo(void *arg)
 // Richieste di stato fallite di fila prima di arrendersi (una rete che cade per un attimo non deve fermare tutto).
 #define ERRORI_STATO_MAX 3
 
-static int boot_giu = 0, boot_su = 0;
-static bool boot_tenuto = false;
+// Uno stato del filtro per compito (28/11/2026): il registratore (`orecchio`) e la voce (`parla`, il suonatore) leggono BOOT
+// ognuno per conto suo, e i contatori di uno non falsano le letture dell'altro.
+typedef struct { int giu, su; bool tenuto; } filtro_boot_t;
+static filtro_boot_t filtro_voce, filtro_orecchio;
 
 // Una lettura di BOOT con il filtro delle 3 letture uguali; torna lo stato filtrato.
-static bool leggi_boot(void)
+static bool filtra_boot(filtro_boot_t *f)
 {
     // I contatori si fermano a TASTO_STABILE: un orologio acceso per mesi non li fa traboccare.
-    if (gpio_get_level(TASTO_BOOT) == 0) { boot_su = 0; if (boot_giu < TASTO_STABILE) boot_giu++; if (boot_giu >= TASTO_STABILE) boot_tenuto = true; }
-    else { boot_giu = 0; if (boot_su < TASTO_STABILE) boot_su++; if (boot_su >= TASTO_STABILE) boot_tenuto = false; }
-    return boot_tenuto;
+    if (gpio_get_level(TASTO_BOOT) == 0) { f->su = 0; if (f->giu < TASTO_STABILE) f->giu++; if (f->giu >= TASTO_STABILE) f->tenuto = true; }
+    else { f->giu = 0; if (f->su < TASTO_STABILE) f->su++; if (f->su >= TASTO_STABILE) f->tenuto = false; }
+    return f->tenuto;
 }
 
-// Mentre registra: BOOT ancora giu'? Ogni secondo circa aggiorna i secondi sullo schermo (e lo tiene acceso).
+static bool leggi_boot(void) { return filtra_boot(&filtro_voce); }
+
+// Mentre registra (compito `orecchio`): BOOT ancora giu'? Alla prima chiamata, coi microfoni gia' aperti, una vibrazione breve
+// dice che ascolta; poi ogni secondo circa aggiorna i secondi sullo schermo (e lo tiene acceso).
 static uint32_t inizio_registrazione = 0, ultimo_secondo = 0;
 static bool continua_registrazione(void)
 {
     uint32_t s = (adesso_ms() - inizio_registrazione) / 1000;
     if (s != ultimo_secondo) {
+        if (ultimo_secondo == UINT32_MAX) vibra(40);
         ultimo_secondo = s;
         char riga[64];
         snprintf(riga, sizeof riga, "Ti ascolto... %lu s\nRilascia BOOT per inviare", (unsigned long)s);
         stato_voce(riga, true);
     }
-    return leggi_boot();
+    return filtra_boot(&filtro_orecchio);
 }
 
 static char id_voce[40];           // il messaggio di cui si aspetta la risposta
@@ -729,7 +739,7 @@ static bool continua_ascolto(void)
 // lento misurato (2,1 s di rete per 2,7 s di voce) la riserva cresce a ogni pezzo: una pausa serve solo se la rete rallenta
 // per piu' di 5 s di fila. Con il PCM del PC di prima i pezzi sono piu' grossi e le pause piu' probabili (silenzio, non rumore).
 #define ANTICIPO_CAMPIONI ((size_t)5 * VOCE_HZ)
-#define PILA_SUONATORE 4096   // memoria interna, come PILA_REGISTRATORE: voce_riproduci scrive da un buffer statico, il resto e' poco
+#define PILA_SUONATORE 4096   // memoria interna, come il registratore di prima: voce_riproduci scrive da un buffer statico, il resto e' poco
 static volatile size_t flusso_pronti = 0;
 static volatile bool flusso_finito = false, suonatore_chiuso = false, suonatore_ok = false;
 static const int16_t *flusso_pcm = NULL;
@@ -993,7 +1003,7 @@ static bool chiedi_stato_voce(char *risposta)
         if (con_risposta) vibra_due(); else vibra(60);
     }
     cJSON_Delete(r);
-    if (parla) ascolta();
+    if (parla) { audio_in_uso = true; ascolta(); audio_in_uso = false; }
     return !fine;
 }
 
@@ -1004,22 +1014,90 @@ static bool chiedi_stato_voce(char *risposta)
 // La connessione sicura si apre solo dopo i microfoni (prima il contrario aveva tolto memoria all'I2S, LEZIONI_OROLOGIO.md).
 // Ripiego: se un pezzo intermedio fallisce o il PC risponde "incompleto", tutto da capo come prima (voce_spedisci, giro
 // nuovo: il PC butta quello a meta'). Se fallisce l'ultimo pezzo no: il PC potrebbe averlo gia' preso (doppio messaggio).
-#define PILA_REGISTRATORE 4096   // memoria interna: voce_registra legge in un buffer statico, il resto e' poco
+// BOOT ascolta subito (28/11/2026, Andrea: "fondamentale che premo boot e mi ascolta subito"). Prima la registrazione la
+// faceva partire `parla`, lo stesso compito che chiede lo stato delle risposte e le scarica: con uno scambio in corso (fino a
+// un minuto se la wifi non c'era) BOOT restava muto; da bloccato non registrava affatto; e ogni pressione creava un compito
+// nuovo, che poteva non trovare memoria. Ora un compito sempre acceso, `orecchio`, guarda solo BOOT e apre i microfoni al
+// primo istante, qualunque cosa stia facendo il resto; l'audio resta in un posto nella PSRAM finche' `parla` non lo ha
+// spedito. Due posti: si puo' registrare un messaggio nuovo mentre il precedente aspetta la wifi.
+// Pila in memoria interna, sempre occupata (cautela: 6 KB in meno per il resto, presi all'avvio quando c'e' posto): oltre a
+// voce_registra (buffer statico) fa scritte a schermo e, se i microfoni non si aprono, chiude la connessione sicura (TLS).
+#define PILA_ORECCHIO 6144
+#define POSTI_REGISTRAZIONE 2
+// Se BOOT arriva mentre suona una risposta, la ferma (continua_ascolto) e si aspetta che l'altoparlante sia chiuso: di solito
+// poche decine di ms; una prova suono dura 1 s. Assoluto: oltre, la pressione si dichiara persa invece di aspettare.
+#define ATTESA_AUDIO_LIBERO_MS 3000
+// Senza wifi l'audio registrato non si butta: si riprova finche' la wifi torna, fino a questo tempo. Assoluto e cautela
+// nostra: un messaggio a voce di piu' di dieci minuti fa probabilmente non serve piu' cosi' com'e'.
+#define ATTESA_INVIO_MAX_MS (10 * 60 * 1000)
 typedef struct {
     int16_t *pcm;
     size_t max;
-    volatile long n;
-    volatile bool finito;
+    volatile long n;          // campioni registrati, -1 se i microfoni non sono andati
+    volatile bool finito;     // BOOT rilasciato (o durata massima): n e' definitivo
+    volatile bool pieno;      // dal primo istante di BOOT finche' `parla` non lo ha spedito o buttato
+    uint32_t inizio;
 } registrazione_t;
-static registrazione_t registrazione;
+static registrazione_t posti[POSTI_REGISTRAZIONE];
 
-static void registratore(void *arg)
+static void orecchio(void *arg)
 {
-    registrazione_t *g = (registrazione_t *)arg;
-    g->n = voce_registra(g->pcm, g->max, continua_registrazione);
+    (void)arg;
+    bool prima = false;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
+        const bool ora = filtra_boot(&filtro_orecchio);
+        const bool premuto = ora && !prima;
+        prima = ora;
+        if (!premuto) continue;
+        // Nessun caso muto (25/11/2026): ogni pressione da' un segno, anche quando non si puo' registrare.
+        if (!memoria_abbinato()) { messaggio("Voce: orologio non abbinato al PC"); vibra(250); continue; }
+        registrazione_t *g = NULL;
+        for (int i = 0; i < POSTI_REGISTRAZIONE && !g; i++) if (!posti[i].pieno) g = &posti[i];
+        if (!g) { stato_voce("Aspetta: due messaggi sono ancora da inviare", true); vibra(250); continue; }
+        if (wifi_schermo_aperto()) wifi_schermo_chiudi_presto();   // la chiude il suo timer di LVGL, e la wifi riparte
+        for (uint32_t t0 = adesso_ms(); audio_in_uso && adesso_ms() - t0 < ATTESA_AUDIO_LIBERO_MS;) vTaskDelay(pdMS_TO_TICKS(5));
+        if (audio_in_uso) { stato_voce("Altoparlante occupato: riprova", true); vibra(250); continue; }
+        // 60 s nella PSRAM; se non c'e' posto si prova con meno (mai sotto 5 s).
+        size_t max = (size_t)VOCE_MAX_S * VOCE_HZ;
+        int16_t *pcm = NULL;
+        for (; max >= (size_t)5 * VOCE_HZ; max /= 2) {
+            pcm = heap_caps_malloc(max * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (pcm) break;
+        }
+        if (!pcm) { errore_voce("voce", "Memoria insufficiente per registrare"); vibra(250); continue; }
+        g->pcm = pcm;
+        g->max = max;
+        g->n = 0;
+        g->finito = false;
+        g->inizio = adesso_ms();
+        inizio_registrazione = g->inizio;
+        ultimo_secondo = UINT32_MAX;
+        voce_campioni_pronti = 0;
+        __sync_synchronize();
+        g->pieno = true;   // da qui `parla` puo' gia' mandare i pezzi pronti
+        long n = voce_registra(pcm, max, continua_registrazione);
+        // Microfoni non aperti (niente letto): di solito manca la memoria interna che l'I2S chiede (circa 17 KB) perche' la
+        // connessione sicura e' aperta (LEZIONI_OROLOGIO.md). Si chiude e si riprova una volta, se BOOT e' ancora giu'.
+        if (n < 0 && voce_campioni_pronti == 0 && filtra_boot(&filtro_orecchio)) {
+            ESP_LOGW(TAG, "voce: microfoni non aperti (%s), chiudo il ponte e riprovo", voce_errore());
+            ponte_chiudi();
+            n = voce_registra(pcm, max, continua_registrazione);
+        }
+        g->n = n;
+        __sync_synchronize();
+        g->finito = true;
+        prima = filtra_boot(&filtro_orecchio);
+    }
+}
+
+// Il posto si libera dopo l'invio (o l'errore): da qui `orecchio` lo puo' riusare.
+static void libera_posto(registrazione_t *g)
+{
+    free(g->pcm);
+    g->pcm = NULL;
     __sync_synchronize();
-    g->finito = true;
-    vTaskDelete(NULL);
+    g->pieno = false;
 }
 
 static bool risposta_incompleta(const char *risposta)
@@ -1031,42 +1109,24 @@ static bool risposta_incompleta(const char *risposta)
     return si;
 }
 
-// Registra finche' BOOT resta giu', poi manda. Torna true se c'e' un messaggio di cui seguire la risposta.
-static bool registra_e_manda(char *risposta)
+// Manda la registrazione del posto `g` (gia' cominciata da `orecchio`): i pezzi mentre registra, il resto al rilascio. Torna
+// true se c'e' un messaggio di cui seguire la risposta. Il posto si libera sempre prima di tornare.
+static bool registra_e_manda(registrazione_t *g, char *risposta)
 {
-    // 60 s nella PSRAM; se non c'e' posto si prova con meno (mai sotto 5 s).
-    size_t max = (size_t)VOCE_MAX_S * VOCE_HZ;
-    int16_t *pcm = NULL;
-    for (; max >= (size_t)5 * VOCE_HZ && !pcm; max /= 2) {
-        pcm = heap_caps_malloc(max * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (pcm) break;
-    }
-    if (!pcm) { errore_voce("voce", "Memoria insufficiente per registrare"); vibra(250); return false; }
+    int16_t *pcm = g->pcm;
+    const size_t max = g->max;
     rete_statistiche(&rete_inizio_giro);   // da qui il giro: la rete che costa si legge per differenza (tempi_telemetria)
     ms_riproduzione = ms_primo_suono = 0;
     bps_su = bps_giu = 0;
     cod_giro = 0;
     rete_veloce(true);   // wifi senza risparmio fino alla fine del giro (27/11/2026, rete.h)
-    ponte_chiudi();   // i microfoni chiedono memoria interna (I2S, circa 17 KB): la connessione sicura non resta aperta durante la registrazione
-    vibra(40);
-    inizio_registrazione = adesso_ms();
-    ultimo_secondo = UINT32_MAX;
-    registrazione = (registrazione_t){ .pcm = pcm, .max = max, .n = 0, .finito = false };
-    voce_campioni_pronti = 0;
     voce_giro_t giro;
     bool flusso = voce_giro_apri(&giro);
-    if (xTaskCreate(registratore, "registra", PILA_REGISTRATORE, &registrazione, 6, NULL) != pdPASS) {
-        // Niente posto per il compito: si registra qui e si manda tutto dopo, come prima.
-        ESP_LOGW(TAG, "voce: compito di registrazione non creato, invio dopo il rilascio");
-        flusso = false;
-        registrazione.n = voce_registra(pcm, max, continua_registrazione);
-        registrazione.finito = true;
-    }
     const size_t pezzo_min = (size_t)VOCE_HZ * VOCE_FLUSSO_MIN_MS / 1000;
     const size_t riserva = (size_t)VOCE_HZ * VOCE_FLUSSO_RISERVA_MS / 1000;
     const size_t pezzo_max = VOCE_PEZZO_BYTE / 2;
     size_t inviati = 0;
-    while (!registrazione.finito) {
+    while (!g->finito) {
         const size_t pronti = voce_campioni_pronti;
         if (flusso && pronti >= inviati + pezzo_min + riserva) {
             size_t lung = pronti - riserva - inviati;
@@ -1079,15 +1139,15 @@ static bool registra_e_manda(char *risposta)
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     __sync_synchronize();
-    long n = registrazione.n;
+    long n = g->n;
     if (n < 0 || (uint32_t)n * 1000u / VOCE_HZ < VOCE_MIN_MS) voce_giro_chiudi(&giro);   // il PC butta il giro a meta' da solo
     if (n < 0) {
-        free(pcm);
+        libera_posto(g);
         char riga[200];   // 27 di testo fisso + voce_errore (al massimo 159)
         snprintf(riga, sizeof riga, "Microfoni non disponibili:\n%s", voce_errore()[0] ? voce_errore() : "motivo sconosciuto");
         errore_voce("mic", riga); vibra(250); return false;
     }
-    if ((uint32_t)n * 1000u / VOCE_HZ < VOCE_MIN_MS) { free(pcm); stato_voce("Troppo breve: tieni premuto BOOT mentre parli", true); return false; }
+    if ((uint32_t)n * 1000u / VOCE_HZ < VOCE_MIN_MS) { libera_posto(g); stato_voce("Troppo breve: tieni premuto BOOT mentre parli", true); return false; }
     char riga[80];
     snprintf(riga, sizeof riga, "Invio %ld s di audio...%s", n / VOCE_HZ, (size_t)n >= max ? "\n(durata massima raggiunta)" : "");
     stato_voce(riga, true);
@@ -1103,7 +1163,8 @@ static bool registra_e_manda(char *risposta)
             const bool fine = lung <= pezzo_max;
             if (!fine) lung = pezzo_max;   // multiplo di 3 (VOCE_PEZZO_BYTE / 2 = 96 000)
             e = voce_giro_pezzo(&giro, pcm + inviati, lung, fine, risposta, RISPOSTA_VOCE_CAP);
-            if (e != PONTE_OK) { if (!fine) intero = true; break; }
+            // Senza wifi l'ultimo pezzo non e' partito di sicuro (ponte_manda non spedisce): si rimanda tutto, come per gli altri.
+            if (e != PONTE_OK) { if (!fine || e == PONTE_SENZA_RETE) intero = true; break; }
             inviati += lung;
             if (fine) break;
         }
@@ -1116,13 +1177,23 @@ static bool registra_e_manda(char *risposta)
         if (gia_partiti > 0) ESP_LOGW(TAG, "voce: ripiego, tutto da capo dopo %u campioni partiti mentre registrava", (unsigned)gia_partiti);
         memset(risposta, 0, RISPOSTA_VOCE_CAP);
         e = voce_spedisci(pcm, (size_t)n, risposta, RISPOSTA_VOCE_CAP);
+        // Senza wifi l'audio non si perde (28/11/2026): resta nel posto e riparte appena la wifi torna (ogni tentativo la
+        // aspetta gia' fino a un minuto, rete.c), per ATTESA_INVIO_MAX_MS al massimo. Intanto BOOT registra lo stesso.
+        for (const uint32_t t_attesa = adesso_ms(); e == PONTE_SENZA_RETE && adesso_ms() - t_attesa < ATTESA_INVIO_MAX_MS;) {
+            char attesa[80];
+            snprintf(attesa, sizeof attesa, "%s: tengo %ld s di audio e lo mando appena c'e' la wifi", ponte_esito_testo(e), n / VOCE_HZ);
+            stato_voce(attesa, false);
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            memset(risposta, 0, RISPOSTA_VOCE_CAP);
+            e = voce_spedisci(pcm, (size_t)n, risposta, RISPOSTA_VOCE_CAP);
+        }
     }
     ms_invio = adesso_ms() - t_invio;
     ESP_LOGI(TAG, "voce: %ld campioni, %u partiti mentre registrava%s, invio dopo il rilascio %lu ms",
              n, (unsigned)gia_partiti, intero ? " (invio intero)" : "", (unsigned long)ms_invio);
     ms_attesa = 0;
     ms_scarico = 0;
-    free(pcm);
+    libera_posto(g);
     if (e != PONTE_OK) { errore_voce("invio", ponte_esito_testo(e)); vibra(250); return false; }
     aggiorna_conferma();
     cJSON *r = cJSON_Parse(risposta);
@@ -1190,22 +1261,26 @@ static void parla(void *arg)
     char *risposta = (char *)heap_caps_malloc(RISPOSTA_VOCE_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     schermo_voce = (char *)heap_caps_malloc(RISPOSTA_VOCE_CAP + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!risposta || !schermo_voce) { ESP_LOGE(TAG, "voce: memoria"); errore_msg("voce", "Voce non disponibile: PSRAM piena"); vTaskDelete(NULL); return; }
-    bool prima = false, segui = false;
+    bool segui = false;
     uint32_t prossima = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
-        bool ora = leggi_boot();
-        bool premuto = ora && !prima;
-        prima = ora;
-        voce_occupata = ora || segui;   // BOOT giu' o un messaggio da seguire: la telemetria aspetta (durante registra_e_manda resta vero)
-        // Prova suono (tasto sullo schermo o avvio): qui, nel compito che registra e ascolta, e mai con BOOT premuto per parlare.
-        if (!ora && (prova_suono_richiesta || prova_avvio_pronta())) {
+        // La registrazione da mandare: la piu' vecchia fra i posti pieni (la registra `orecchio`, che parte da solo).
+        registrazione_t *g = NULL;
+        for (int i = 0; i < POSTI_REGISTRAZIONE; i++) {
+            if (posti[i].pieno && (!g || (int32_t)(posti[i].inizio - g->inizio) < 0)) g = &posti[i];
+        }
+        voce_occupata = g || segui || audio_in_uso;   // la telemetria aspetta (durante registra_e_manda resta vero)
+        // Prova suono (tasto sullo schermo o avvio): qui, nel compito che ascolta, e mai mentre si registra.
+        if (!g && (prova_suono_richiesta || prova_avvio_pronta())) {
             prova_suono_richiesta = false;
             voce_occupata = true;
+            audio_in_uso = true;
             esegui_prova_suono();
+            audio_in_uso = false;
             continue;
         }
-        if (!premuto) {
+        if (!g) {
             // Intanto, se c'e' un messaggio in corso, ne chiede lo stato quando e' il momento.
             if (segui && (int32_t)(adesso_ms() - prossima) >= 0) {
                 segui = chiedi_stato_voce(risposta);
@@ -1215,14 +1290,10 @@ static void parla(void *arg)
             ponte_pulisci();   // e se e' rimasta aperta da troppo (un altro compito l'ha usata), si chiude qui
             continue;
         }
-        // Nessun caso muto (25/11/2026): ogni pressione da' un segno, anche quando non si puo' registrare.
-        if (wifi_schermo_aperto()) { vibra(250); continue; }   // la schermata Wifi ha fermato la rete: prima si chiude
-        if (!memoria_abbinato()) { messaggio("Voce: orologio non abbinato al PC"); vibra(250); continue; }
         // Da bloccato si registra lo stesso (28/11/2026): e' il PC che sblocca, se il messaggio comincia con la frase.
         // Un messaggio nuovo smette di seguire il precedente: la sua risposta resta nell'app.
-        segui = registra_e_manda(risposta);   // voce_occupata resta vero: e' stato scritto alla pressione di BOOT
+        segui = registra_e_manda(g, risposta);
         if (!segui) rete_veloce(false);
-        prima = leggi_boot();
         prossima = adesso_ms() + riprova_voce;
         memset(risposta, 0, RISPOSTA_VOCE_CAP);
     }
@@ -1241,7 +1312,8 @@ static void veglia(void *arg)
         boot_prima = boot;
         bsp_display_lock(0);
         if (pwr && !schermo_spento) spegni_bloccato();
-        else if ((pwr || boot_premuto) && schermo_spento) { accendi_bloccato(); vibra(30); }
+        // BOOT riaccende senza vibrare: la vibrazione e' quella di `orecchio`, quando i microfoni ascoltano davvero.
+        else if ((pwr || boot_premuto) && schermo_spento) { accendi_bloccato(); if (pwr) vibra(30); }
         else if (!schermo_spento && lv_display_get_inactive_time(NULL) > SCHERMO_SPENTO_DOPO_MS) spegni_bloccato();
         bsp_display_unlock();
     }
@@ -1333,6 +1405,12 @@ void app_main(void)
     size_t interna = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     size_t blocco = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     ESP_LOGI(TAG, "voce: memoria interna libera %u, blocco piu' grande %u", (unsigned)interna, (unsigned)blocco);
+    // `orecchio` (28/11/2026) prima di `parla`: e' quello che deve esserci sempre. Priorita' 6, sopra dialogo e voce, come il
+    // registratore di prima: legge i microfoni ogni 11 ms circa.
+    if (xTaskCreate(orecchio, "orecchio", PILA_ORECCHIO, NULL, 6, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "voce: compito orecchio non creato");
+        errore_msg("avvio", "Voce non disponibile: memoria interna piena (orecchio)");
+    }
     if (xTaskCreate(parla, "parla", 8192, NULL, 5, NULL) != pdPASS
         && xTaskCreate(parla, "parla", 6144, NULL, 5, NULL) != pdPASS) {
         ESP_LOGE(TAG, "voce: compito non creato");
