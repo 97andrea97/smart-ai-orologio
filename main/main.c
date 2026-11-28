@@ -66,8 +66,14 @@ static volatile bool pannello_fisso = false;
 // la lettura a `parla`, ascolta_richiesta). La scrive il compito di LVGL, la legge la voce.
 static volatile int modalita = MODALITA_VIBRAZIONE;
 static volatile bool ascolta_richiesta = false;
-static volatile bool ascoltabile = false;   // la risposta mostrata ha la voce pronta sul PC (campo audio): Ascolta funziona
-static lv_obj_t *tasto_modalita_testo = NULL, *tasto_ascolta = NULL;
+static volatile bool ascoltabile = false;   // la risposta mostrata ha la voce pronta sul PC (campo audio): Ripeti funziona
+static lv_obj_t *tasto_modalita_testo = NULL;
+// Ripeti, Pausa, Velocizza (29/11/2026): sempre sotto il messaggio, nella schermata dell'assistente e nel pannello della risposta.
+// `leggendo`: una lettura e' in corso (scarico o suono), lo scrive `parla`; `pausa_dal`: da quando e' in pausa (0 = no);
+// `velocita`: indice in VELOCITA_PC, salvato in NVS, vale dalla prossima lettura.
+static volatile bool leggendo = false;
+static volatile uint32_t pausa_dal = 0;
+static volatile int velocita = 0;
 static size_t schermo_base = 0;             // lunghezza del testo della risposta, senza le righe sulla voce aggiunte dopo
 // Schermata dell'assistente (29/11/2026, piu' sotto): il punto va richiesto (lo fa `ritocco`) quando si sblocca, quando lo schermo
 // si riaccende, dopo la risposta a un messaggio. Lo alzano piu' compiti: volatile.
@@ -363,19 +369,122 @@ static void tocco_modalita(lv_event_t *e)
     else if (k == MODALITA_VOLUME) vibra(30);
 }
 
-// Ascolta (callback di LVGL, blocco gia' preso): la lettura la fa `parla`, il compito che usa l'altoparlante.
-static void tocco_ascolta(lv_event_t *e)
+// ---- Ripeti, Pausa, Velocizza (29/11/2026) ---------------------------------------------------------------------
+// Due file uguali di tre tasti: sotto il punto della schermata dell'assistente (QUALE_PUNTO) e sotto la risposta nel pannello
+// della voce (QUALE_RISPOSTA). Ripeti legge da capo, anche da fermo; se sta leggendo ferma la lettura e ne chiede una nuova
+// (la voce si riscarica: il suono letto non resta in memoria). Pausa ferma e riprende la lettura in corso senza riscaricare
+// (voce_in_pausa, voce.c); da fermo e' spento. Velocizza passa a giro per VELOCITA_PC e la scritta dice la velocita'.
+// Alti 52 px (almeno 44: un dito). Le callback girano nel compito di LVGL col blocco preso.
+#define QUALE_PUNTO    0
+#define QUALE_RISPOSTA 1
+// Pausa piu' lunga di cosi': la lettura si chiude (l'altoparlante resta acceso e la voce occupata finche' dura). Assoluto e
+// cautela nostra: il tempo di rispondere a qualcuno e tornare.
+#define PAUSA_MAX_MS (2 * 60 * 1000)
+static const char *const VELOCITA_PC[VELOCITA_N] = { "1", "1.25", "1.5", "2" };          // il campo "v" di voce_audio
+static const char *const VELOCITA_SCRITTA[VELOCITA_N] = { "1x", "1,25x", "1,5x", "2x" };
+typedef struct { lv_obj_t *ripeti, *pausa, *pausa_testo, *veloce_testo; } tasti_voce_t;
+static tasti_voce_t tasti_voce[2];
+static volatile bool punto_ascolta_richiesta = false;   // la voce del punto, chiesta a `parla`
+static char punto_id_ascolta[33];
+
+// Spento o acceso un tasto (spento: piu' tenue e non risponde ai tocchi). Col blocco di LVGL preso.
+static void abilita(lv_obj_t *o, bool si)
 {
-    (void)e;
-    if (!ascoltabile) return;
-    vibra(30);
-    ascolta_richiesta = true;
+    if (!o) return;
+    if (si) lv_obj_remove_state(o, LV_STATE_DISABLED);
+    else lv_obj_add_state(o, LV_STATE_DISABLED);
 }
 
-// Il tasto Ascolta sotto la risposta. Col blocco di LVGL preso.
-static void mostra_ascolta_bloccato(bool si)
+// Le scritte e gli stati delle due file, da leggendo, voce_in_pausa e velocita. Col blocco di LVGL preso.
+static void aggiorna_tasti_voce_bloccato(void)
 {
-    if (tasto_ascolta) visibile(tasto_ascolta, si);
+    for (int q = 0; q < 2; q++) {
+        tasti_voce_t *t = &tasti_voce[q];
+        if (!t->pausa) continue;
+        abilita(t->pausa, leggendo);
+        lv_label_set_text(t->pausa_testo, leggendo && voce_in_pausa ? "Riprendi" : "Pausa");
+        lv_label_set_text(t->veloce_testo, VELOCITA_SCRITTA[velocita]);
+    }
+}
+
+static bool punto_ha_voce(void);   // dalla schermata dell'assistente, piu' sotto
+
+static void tocco_ripeti(lv_event_t *e)
+{
+    const int q = (int)(intptr_t)lv_event_get_user_data(e);
+    if (q == QUALE_PUNTO) {
+        if (!punto_ha_voce()) return;
+        punto_ascolta_richiesta = true;
+    } else {
+        if (!ascoltabile) return;
+        ascolta_richiesta = true;
+    }
+    vibra(30);
+    if (leggendo) { voce_in_pausa = false; pausa_dal = 0; ferma_ascolto = true; }   // da capo: la lettura in corso si chiude
+}
+
+static void tocco_pausa(lv_event_t *e)
+{
+    (void)e;
+    if (!leggendo) return;
+    voce_in_pausa = !voce_in_pausa;
+    pausa_dal = voce_in_pausa ? (adesso_ms() | 1) : 0;
+    vibra(30);
+    aggiorna_tasti_voce_bloccato();
+}
+
+static void tocco_velocita(lv_event_t *e)
+{
+    (void)e;
+    velocita = (velocita + 1) % VELOCITA_N;
+    memoria_imposta_velocita(velocita);
+    vibra(30);
+    aggiorna_tasti_voce_bloccato();
+}
+
+static lv_obj_t *tasto_voce(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb, int q, lv_obj_t **scritta)
+{
+    lv_obj_t *b = lv_button_create(genitore);
+    lv_obj_set_size(b, 118, 52);
+    lv_obj_set_style_radius(b, 26, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)q);
+    lv_obj_t *s = lv_label_create(b);
+    lv_label_set_text(s, testo);
+    lv_obj_set_style_text_font(s, &lv_font_montserrat_18, 0);
+    lv_obj_center(s);
+    if (scritta) *scritta = s;
+    return b;
+}
+
+// Una fila dei tre tasti in `genitore` (una colonna flex). Col blocco di LVGL preso.
+static void crea_tasti_voce(lv_obj_t *genitore, int q)
+{
+    tasti_voce_t *t = &tasti_voce[q];
+    lv_obj_t *fila = lv_obj_create(genitore);
+    lv_obj_remove_style_all(fila);
+    lv_obj_set_size(fila, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(fila, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(fila, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(fila, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(fila, LV_OBJ_FLAG_SCROLLABLE);
+    t->ripeti = tasto_voce(fila, "Ripeti", tocco_ripeti, q, NULL);
+    t->pausa = tasto_voce(fila, "Pausa", tocco_pausa, q, &t->pausa_testo);
+    tasto_voce(fila, VELOCITA_SCRITTA[velocita], tocco_velocita, q, &t->veloce_testo);
+    abilita(t->ripeti, false);
+    abilita(t->pausa, false);
+}
+
+// Inizio e fine di una lettura (dal compito `parla`): i tasti cambiano stato, la pausa si azzera.
+static void lettura(bool inizio)
+{
+    leggendo = inizio;
+    voce_in_pausa = false;
+    pausa_dal = 0;
+    bsp_display_lock(0);
+    aggiorna_tasti_voce_bloccato();
+    bsp_display_unlock();
 }
 
 static void cambiato_dal_cavo(void)
@@ -467,14 +576,12 @@ static const uint32_t PUNTO_COLORI[PUNTO_SEZIONI] = { 0x8FBF9A, 0x8FB4D9, 0xB9A6
 // `punto`: quello a schermo, si tocca col blocco di LVGL; `punto_nuovo`: quello appena letto dal dialogo. Si scambiano.
 static punto_t *punto = NULL, *punto_nuovo = NULL;
 static bool punto_mai = true;                         // nessun punto ancora disegnato
-static lv_obj_t *sezioni = NULL, *tasto_ascolta_punto = NULL;   // `assistente` e' dichiarato in testa
+static lv_obj_t *sezioni = NULL;   // `assistente` e' dichiarato in testa
 static lv_obj_t *p_voce[PUNTO_SEZIONI * PUNTO_VOCI];  // l'etichetta del contesto di ogni voce, NULL se non ce n'e'
 static uint32_t punto_chiesto_ms = 0;                 // solo `ritocco`
 static uint32_t punto_mostrato_ms = 0;                // solo `ritocco`: da quando il punto e' in vista (0 = non ancora)
 static volatile bool punto_visto_mandato = false;
 static char punto_annunciato[33];                     // solo il dialogo: l'ultimo id letto da solo o segnalato con la vibrazione
-static char punto_id_ascolta[33];
-static volatile bool punto_ascolta_richiesta = false;
 
 static void copia(char *dst, size_t cap, const cJSON *x) { snprintf(dst, cap, "%s", cJSON_IsString(x) ? x->valuestring : ""); }
 
@@ -522,14 +629,12 @@ static void tocco_letto_voce(lv_event_t *e)
     spedisci(json);
 }
 
-// Ascolta il punto (in ogni modalita'): la lettura la fa `parla`, il compito che usa l'altoparlante.
-static void tocco_ascolta_punto(lv_event_t *e)
+// Il punto a schermo ha la voce: Ripeti la legge (in ogni modalita'). Copia l'id per `parla`. Col blocco di LVGL preso.
+static bool punto_ha_voce(void)
 {
-    (void)e;
-    if (!punto || !punto->id[0] || !punto->audio) return;
+    if (!punto || !punto->id[0] || !punto->audio) return false;
     snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
-    vibra(30);
-    punto_ascolta_richiesta = true;
+    return true;
 }
 
 static lv_obj_t *scritta_punto(lv_obj_t *genitore, const lv_font_t *f, uint32_t colore)
@@ -588,7 +693,7 @@ static void disegna_punto_bloccato(void)
 {
     lv_obj_clean(sezioni);
     memset(p_voce, 0, sizeof p_voce);
-    visibile(tasto_ascolta_punto, punto->audio && punto->id[0]);
+    abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->audio && punto->id[0]);
     for (int s = 0; s < PUNTO_SEZIONI; s++) {
         lv_obj_t *t = scritta_punto(sezioni, &lv_font_montserrat_18, PUNTO_COLORI[s]);
         lv_label_set_text_fmt(t, "%s  %d", PUNTO_TITOLI[s], punto->n[s]);
@@ -680,7 +785,8 @@ static void punto_visto_controlla(uint32_t t)
     spedisci(json);
 }
 
-// Il contenitore della schermata, creato una volta (disegna): tasto Ascolta del punto, le sezioni, poi i tre tasti di prima.
+// Il contenitore della schermata, creato una volta (disegna): i tasti Ripeti, Pausa, Velocizza, le sezioni, poi Stato, Blocca,
+// Aggiorna.
 static void disegna_assistente(lv_obj_t *schermo)
 {
     assistente = lv_obj_create(schermo);
@@ -693,8 +799,7 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_set_style_pad_bottom(assistente, 16, 0);
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
-    tasto_ascolta_punto = bottone(assistente, "Ascolta", tocco_ascolta_punto);
-    lv_obj_add_flag(tasto_ascolta_punto, LV_OBJ_FLAG_HIDDEN);
+    crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio (29/11/2026)
     sezioni = lv_obj_create(assistente);
     lv_obj_remove_style_all(sezioni);
     lv_obj_set_size(sezioni, LV_PCT(100), LV_SIZE_CONTENT);
@@ -799,9 +904,8 @@ static void disegna(void)
     lv_label_set_long_mode(testo_voce, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(testo_voce, &lv_font_montserrat_18, 0);
     lv_label_set_text(testo_voce, "");
-    // Ascolta (29/11/2026): visibile solo quando la risposta mostrata ha la voce e non si e' letta da sola (modalita').
-    tasto_ascolta = bottone(pannello_voce, "Ascolta", tocco_ascolta);
-    lv_obj_add_flag(tasto_ascolta, LV_OBJ_FLAG_HIDDEN);
+    // Ripeti, Pausa, Velocizza (29/11/2026, al posto di Ascolta): sempre visibili; Ripeti acceso se la risposta ha la voce.
+    crea_tasti_voce(pannello_voce, QUALE_RISPOSTA);
     bottone(pannello_voce, "Chiudi", tocco_chiudi_voce);
     lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
 
@@ -1098,6 +1202,8 @@ static void mostra_tempi(bool con_scarico)
 static bool continua_ascolto(void)
 {
     if (ferma_ascolto || leggi_boot()) { ascolto_fermato = true; return false; }
+    const uint32_t p = pausa_dal;
+    if (voce_in_pausa && p && adesso_ms() - p > PAUSA_MAX_MS) { ascolto_fermato = true; return false; }
     return true;
 }
 
@@ -1154,11 +1260,14 @@ static const char *ascolta_risposta(const char *id)
     flusso_pronti = 0;
     flusso_finito = suonatore_chiuso = suonatore_ok = false;
     bool suona = false, provato = false;   // il suonatore e' partito; si e' gia' provato a crearlo
+    const int vi = velocita;
+    const char *v_campo = vi > 0 ? ",\"v\":" : "", *v_valore = vi > 0 ? VELOCITA_PC[vi] : "";
     for (size_t i = 0; i < pezzi && !esito; i++) {
         if (ferma_ascolto || ascolto_fermato || gpio_get_level(TASTO_BOOT) == 0) { ascolto_fermato = true; break; }
-        char json[96];
-        if (chiedi_ima) snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u,\"cod\":\"ima\"}", id, (unsigned)i);
-        else snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u}", id, (unsigned)i);
+        // Velocita' (29/11/2026): la stessa "v" in tutti i pezzi di una lettura (letta qui sotto, prima del primo); senza vale 1.
+        char json[128];
+        if (chiedi_ima) snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u,\"cod\":\"ima\"%s%s}", id, (unsigned)i, v_campo, v_valore);
+        else snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u%s%s}", id, (unsigned)i, v_campo, v_valore);
         // Un pezzo perso si chiede ancora una volta, poi si rinuncia (il testo e' gia' a schermo).
         ponte_esito_t e = PONTE_ERRORE;
         for (int t = 0; t < 2 && e != PONTE_OK; t++) e = ponte_scambia(json, buf, RISPOSTA_AUDIO_CAP);
@@ -1326,7 +1435,7 @@ static bool chiedi_stato_voce(char *risposta)
         pannello_fisso = true;   // da bloccato il pannello si richiuderebbe da solo (aggiorna_bloccato)
         bsp_display_lock(0);
         visibile(etichetta_tempi, false);   // i tempi del giro prima non appartengono a questo esito
-        mostra_ascolta_bloccato(false);
+        abilita(tasti_voce[QUALE_RISPOSTA].ripeti, false);
         bsp_display_unlock();
         mostra_voce(schermo_voce, true);
         stato_voce(via ? "" : TESTO_BLOCCATO, false);
@@ -1386,7 +1495,7 @@ static bool chiedi_stato_voce(char *risposta)
     if (fine) {
         ascoltabile = con_voce;
         bsp_display_lock(0);
-        mostra_ascolta_bloccato(con_voce && !parla);
+        abilita(tasti_voce[QUALE_RISPOSTA].ripeti, con_voce);
         bsp_display_unlock();
     }
     mostra_voce(schermo_voce, fine);
@@ -1398,7 +1507,7 @@ static bool chiedi_stato_voce(char *risposta)
         punto_da_chiedere = true;   // la schermata dell'assistente cambia dopo ogni risposta
     }
     cJSON_Delete(r);
-    if (parla) { audio_in_uso = true; ascolta(false); audio_in_uso = false; }
+    if (parla) { audio_in_uso = true; lettura(true); ascolta(false); lettura(false); audio_in_uso = false; }
     return !fine;
 }
 
@@ -1511,9 +1620,9 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
 {
     int16_t *pcm = g->pcm;
     const size_t max = g->max;
-    ascoltabile = false;   // id_voce sta per cambiare: Ascolta della risposta di prima non vale piu'
+    ascoltabile = false;   // id_voce sta per cambiare: Ripeti della risposta di prima non vale piu'
     bsp_display_lock(0);
-    mostra_ascolta_bloccato(false);
+    abilita(tasti_voce[QUALE_RISPOSTA].ripeti, false);
     bsp_display_unlock();
     rete_statistiche(&rete_inizio_giro);   // da qui il giro: la rete che costa si legge per differenza (tempi_telemetria)
     ms_riproduzione = ms_primo_suono = 0;
@@ -1636,7 +1745,7 @@ static void parla(void *arg)
         voce_occupata = g || segui || audio_in_uso;   // la telemetria aspetta (durante registra_e_manda resta vero)
         // Ascolta (29/11/2026): la risposta di id_voce letta a richiesta, qui nel compito che usa l'altoparlante, mai mentre si
         // registra; stesso percorso della lettura automatica (voce_audio, suona mentre scarica), BOOT o Chiudi la fermano.
-        // La voce del punto (29/11/2026): da Ascolta della schermata dell'assistente, o da sola in Volume; mai durante un messaggio.
+        // La voce del punto (29/11/2026): da Ripeti della schermata dell'assistente, o da sola in Volume; mai durante un messaggio.
         if (!g && !segui && punto_ascolta_richiesta) {
             punto_ascolta_richiesta = false;
             char id[33];
@@ -1645,7 +1754,9 @@ static void parla(void *arg)
                 voce_occupata = true;
                 audio_in_uso = true;
                 rete_veloce(true);
+                lettura(true);
                 ascolta_punto(id);
+                lettura(false);
                 rete_veloce(false);
                 audio_in_uso = false;
             }
@@ -1657,7 +1768,9 @@ static void parla(void *arg)
                 voce_occupata = true;
                 audio_in_uso = true;
                 rete_veloce(true);
+                lettura(true);
                 ascolta(true);
+                lettura(false);
                 rete_veloce(false);
                 audio_in_uso = false;
             }
@@ -1808,6 +1921,7 @@ void app_main(void)
 
     memoria_avvia();
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
+    velocita = memoria_velocita();
     // Le due copie del punto dell'assistente (circa 13 KB l'una), nella PSRAM. Senza, la schermata resta su "Chiedo al PC...".
     punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     punto_nuovo = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

@@ -46,3 +46,8 @@ void memoria_imposta_ultima_rete(const char *ssid);
 #define MODALITA_VOLUME     2
 int memoria_modalita(void);            // MODALITA_VIBRAZIONE se non salvata
 void memoria_imposta_modalita(int m);
+// Velocita' della voce letta (29/11/2026, tasto Velocizza): un indice in 1, 1,25, 1,5, 2 (main.c VELOCITA_PC). L'accelera il PC
+// (voce_audio con "v"), senza alzare il tono.
+#define VELOCITA_N 4
+int memoria_velocita(void);            // 0 (velocita' 1) se non salvata
+void memoria_imposta_velocita(int v);

@@ -195,3 +195,21 @@ void memoria_imposta_modalita(int m)
     nvs_commit(h);
     nvs_close(h);
 }
+
+// Velocita' della voce letta (29/11/2026, tasto Velocizza): indice 0..VELOCITA_N-1 (1, 1,25, 1,5, 2), di partenza 0.
+int memoria_velocita(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "velocita", &v); nvs_close(h); }
+    return v < VELOCITA_N ? (int)v : 0;
+}
+
+void memoria_imposta_velocita(int v)
+{
+    nvs_handle_t h;
+    if (v < 0 || v >= VELOCITA_N || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "velocita", (uint8_t)v);
+    nvs_commit(h);
+    nvs_close(h);
+}

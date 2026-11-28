@@ -119,6 +119,10 @@ long voce_registra(int16_t *pcm, size_t max_campioni, bool (*continua)(void))
 // cosi' l'ultima parola non si taglia e non si ripete. Sei giri da 512 frame, circa 128 ms.
 #define GIRI_SILENZIO 6
 
+// Pausa (29/11/2026, tasto Pausa): mentre e' vera si suona silenzio senza avanzare, con l'altoparlante aperto, e alla ripresa
+// la voce rientra dolcemente da dove era (lo stesso silenzio dell'attesa dello scarico). La scrive il compito di LVGL.
+volatile bool voce_in_pausa = false;
+
 bool voce_riproduci(const int16_t *pcm, size_t campioni, const volatile size_t *pronti, const volatile bool *finito,
                     bool (*continua)(void))
 {
@@ -150,8 +154,8 @@ bool voce_riproduci(const int16_t *pcm, size_t campioni, const volatile size_t *
             __sync_synchronize();   // il numero prima dei campioni che rende visibili
             if (n >= disp && fine) break;   // lo scarico si e' fermato prima della fine: si suona solo cio' che e' arrivato
         }
-        if (n >= disp) {
-            // Raggiunto il punto scaricato: silenzio, non il vecchio contenuto del DMA (rumore), finche' arriva altro.
+        if (n >= disp || voce_in_pausa) {
+            // Raggiunto il punto scaricato, o in pausa: silenzio, non il vecchio contenuto del DMA (rumore), finche' arriva altro.
             for (size_t f = 0; f < FRAME_USCITA; f++)
                 grezzo[2 * f] = grezzo[2 * f + 1] = (int16_t)((int32_t)ultimo * (int32_t)(FRAME_USCITA - 1 - f) / (int32_t)FRAME_USCITA);
             ultimo = 0;
