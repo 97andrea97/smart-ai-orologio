@@ -26,6 +26,13 @@ void rete_pausa(bool si);
 void rete_ricarica_prima(const char *ssid);
 int rete_esito_nuova(void);
 typedef struct { char ssid[33]; int8_t rssi; bool aperta; } rete_vista_t;
+// Reti salvate con l'ultimo esito (28/11/2026, schermata Wifi): `esito` -1 mai provata da quando e' acceso, 0 si e' collegata,
+// altrimenti il motivo dell'ultimo rifiuto (wifi_err_reason_t; 201 anche quando una scansione non l'ha vista). `collegata`:
+// e' quella a cui e' collegato adesso. Solo nomi, mai password.
+typedef struct { char ssid[33]; int esito; bool collegata; } rete_salvata_t;
+int rete_salvate(rete_salvata_t *fuori, int max);
+// Un motivo di rifiuto (wifi_err_reason_t) in parole per lo schermo; NULL se non e' fra quelli che si sanno spiegare.
+const char *rete_motivo_parole(int codice);
 bool rete_scansiona(void);                  // false se il driver non la fa partire (si riprova)
 bool rete_scansione_finita(bool *ok);
 int rete_scansione_leggi(rete_vista_t *fuori, int max);   // ordinate per segnale; libera la lista del driver

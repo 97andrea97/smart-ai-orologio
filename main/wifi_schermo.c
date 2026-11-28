@@ -1,3 +1,6 @@
+// Dal 28/11/2026 la schermata si apre sulle reti GIA' SALVATE (Andrea: "mi fa cercare altre anziche' usare quelle gia'
+// salvate, dovrebbero esserci entrambe le opzioni"): nome e ultimo esito in parole, un tocco la prova subito e dice com'e'
+// andata; "Cerca nuove" porta alla scansione. Il giro della wifi si ferma (pausa) solo per la scansione e la password.
 // Schermata Wifi (27/11/2026): aggiungere una rete dallo schermo, senza cavo (prima si poteva solo dalla seriale, e fuori
 // casa l'orologio restava con "nessun wifi"). Si apre col tasto "Wifi" in alto a destra (main.c), mai durante la voce o
 // lo scaricamento di un aggiornamento. Scansione, elenco per segnale, password con la tastiera di LVGL (visibile mentre
@@ -32,8 +35,13 @@
 #define COLORE_TASTO 0x1E4B5E
 #define COLORE_RIGA  0x1E2A33
 #define COLORE_TENUE 0x9AA5B1
+// Prima di provare una salvata si stacca il collegamento in corso e si aspetta che l'evento del distacco sia passato:
+// altrimenti il rifiuto della rete di prima verrebbe preso per quello della rete scelta. Assoluto: l'evento arriva in
+// pochi ms; cautela nostra.
+#define STACCO_MS           600
+#define AGGIORNA_SALVATE_MS 1000   // l'elenco delle salvate si ridisegna solo se un esito e' cambiato
 
-typedef enum { AZ_NIENTE, AZ_CERCA, AZ_CHIUDI, AZ_RETE, AZ_SALVA, AZ_ANNULLA, AZ_RIPROVA, AZ_ELENCO, AZ_SOSTITUISCI } azione_t;
+typedef enum { AZ_NIENTE, AZ_CERCA, AZ_CHIUDI, AZ_RETE, AZ_SALVA, AZ_ANNULLA, AZ_RIPROVA, AZ_ELENCO, AZ_SOSTITUISCI, AZ_SALVATA } azione_t;
 typedef enum { SC_FERMA, SC_DA_AVVIARE, SC_IN_CORSO } scansione_t;
 typedef enum { ESITO_IN_CORSO, ESITO_OK, ESITO_NO } esito_t;
 
@@ -45,6 +53,12 @@ typedef struct {
     char scelta[33];
     bool scelta_aperta;
     char segreto[PASSWORD_MAX + 1];
+    rete_salvata_t vs[MAX_RETI];   // l'elenco mostrato delle salvate, con l'esito
+    int n_vs;
+    bool in_salvate;               // la vista aperta e' quella delle salvate
+    bool da_salvate;               // la rete scelta viene dalle salvate: "Elenco" torna li'
+    bool stacco;                   // in attesa del distacco prima di provare la salvata scelta
+    uint32_t salvate_ms;
 } dati_t;
 
 static dati_t *d = NULL;
@@ -151,22 +165,13 @@ static void nuova_vista(void)
     svuota_campo();
     lv_obj_clean(fondo);
     etichetta = elenco = NULL;
+    if (d) d->in_salvate = false;
 }
 
-// Motivi di wifi_err_reason_t (esp_wifi_types), in parole; NULL se non e' uno di questi.
-static const char *motivo_testo(int m)
-{
-    switch (m) {
-        case 15: case 204: return "password sbagliata";
-        case 201: return "rete non trovata";
-        case 2: case 202: return "accesso rifiutato dalla rete";
-        case 210: case 211: return "protezione della rete non compatibile";
-        case 212: return "segnale troppo debole";
-        default: return NULL;
-    }
-}
 
 // ---- viste ---------------------------------------------------------------------------------------------
+
+static void vista_elenco(bool cerca);
 
 static void mostra_trovate(void)
 {
@@ -177,6 +182,83 @@ static void mostra_trovate(void)
         snprintf(testo, sizeof testo, "%s%s", d->trovate[i].ssid, d->trovate[i].aperta ? "  (aperta)" : "");
         riga(testo, AZ_RETE, i);
     }
+}
+
+// L'esito di una salvata in parole, per la seconda riga.
+static void esito_in_parole(const rete_salvata_t *r, char *dst, size_t cap)
+{
+    if (r->collegata) { snprintf(dst, cap, "collegata adesso"); return; }
+    if (r->esito < 0) { snprintf(dst, cap, "non ancora provata"); return; }
+    if (r->esito == 0) { snprintf(dst, cap, "si e' collegata"); return; }
+    const char *m = rete_motivo_parole(r->esito);
+    if (m) snprintf(dst, cap, "%s", m);
+    else snprintf(dst, cap, "codice %d", r->esito);
+}
+
+// Una riga delle salvate: il nome grande, sotto l'esito in piccolo. Bottone dell'elenco senza testo, con due etichette in colonna.
+static void riga_salvata(int i)
+{
+    lv_obj_t *b = lv_list_add_button(elenco, NULL, NULL);
+    lv_obj_set_height(b, 84);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_RIGA), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(b, lv_color_white(), 0);
+    lv_obj_set_style_radius(b, 12, 0);
+    lv_obj_add_event_cb(b, tocco, LV_EVENT_CLICKED, DATO(AZ_SALVATA, i));
+    lv_obj_t *nome = lv_label_create(b);
+    lv_obj_set_width(nome, LV_PCT(100));
+    lv_label_set_long_mode(nome, LV_LABEL_LONG_MODE_DOTS);
+    lv_label_set_text(nome, d->vs[i].ssid);
+    char parole[64];
+    esito_in_parole(&d->vs[i], parole, sizeof parole);
+    lv_obj_t *e = lv_label_create(b);
+    lv_obj_set_width(e, LV_PCT(100));
+    lv_label_set_long_mode(e, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_font(e, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(e, lv_color_hex(d->vs[i].collegata ? 0x7AA9A1 : COLORE_TENUE), 0);
+    lv_label_set_text(e, parole);
+}
+
+static void mostra_salvate(void)
+{
+    if (!elenco) return;
+    lv_obj_clean(elenco);
+    d->n_vs = rete_salvate(d->vs, MAX_RETI);
+    for (int i = 0; i < d->n_vs; i++) riga_salvata(i);
+    d->salvate_ms = adesso_ms();
+}
+
+// Ridisegna l'elenco solo se un esito e' cambiato (ridisegnare sempre farebbe perdere un tocco in corso).
+static void ritocca_salvate(void)
+{
+    if (!d->in_salvate || adesso_ms() - d->salvate_ms < AGGIORNA_SALVATE_MS) return;
+    d->salvate_ms = adesso_ms();
+    rete_salvata_t ora[MAX_RETI];
+    int n = rete_salvate(ora, MAX_RETI);
+    bool cambiato = n != d->n_vs;
+    for (int i = 0; i < n && !cambiato; i++) {
+        cambiato = ora[i].esito != d->vs[i].esito || ora[i].collegata != d->vs[i].collegata || strcmp(ora[i].ssid, d->vs[i].ssid) != 0;
+    }
+    if (cambiato) mostra_salvate();
+}
+
+// La prima vista: le reti salvate (senza reti salvate si va dritti alla scansione). La wifi non si ferma.
+static void vista_salvate(void)
+{
+    if (rete_salvate(d->vs, MAX_RETI) == 0) { rete_pausa(true); vista_elenco(true); return; }
+    rete_pausa(false);   // tornando da password o esito: il giro fra le salvate riparte (fermo solo per cercare o scrivere)
+    nuova_vista();
+    lv_obj_t *titolo = scritta(8, &lv_font_montserrat_24);
+    lv_label_set_text(titolo, "Wifi");
+    etichetta = scritta(40, &lv_font_montserrat_16);
+    lv_obj_set_style_text_color(etichetta, lv_color_hex(COLORE_TENUE), 0);
+    lv_label_set_text(etichetta, "Reti salvate: tocca per collegarti");
+    elenco = nuovo_elenco(66, 340);
+    d->in_salvate = true;
+    mostra_salvate();
+    tasto("Cerca nuove", AZ_CERCA, LV_ALIGN_BOTTOM_LEFT, 15, -14, 180, 60);
+    tasto("Indietro", AZ_CHIUDI, LV_ALIGN_BOTTOM_RIGHT, -15, -14, 180, 60);
 }
 
 static void vista_elenco(bool cerca)
@@ -268,6 +350,21 @@ static int leggi_salvate(void)
     return n;
 }
 
+// La salvata scelta: si stacca la wifi (pausa) e la si prova dopo STACCO_MS, dal giro del timer (passo).
+static void scegli_salvata(int i)
+{
+    if (i < 0 || i >= d->n_vs) return;
+    memcpy(d->scelta, d->vs[i].ssid, sizeof d->scelta);
+    d->scelta_aperta = false;
+    d->da_salvate = true;
+    rete_pausa(true);
+    d->stacco = true;
+    dal_ms = adesso_ms();
+    char testo[96];
+    snprintf(testo, sizeof testo, "Provo %s...", d->scelta);
+    vista_esito(ESITO_IN_CORSO, testo);
+}
+
 static void prova(void)
 {
     cancella_segreto();
@@ -351,7 +448,7 @@ static void segui_esito(void)
         vista_esito(ESITO_OK, testo);
     } else if (e > 0) {
         attendo_esito = false;
-        const char *m = motivo_testo(e);
+        const char *m = rete_motivo_parole(e);
         if (m) snprintf(testo, sizeof testo, "Non collegato a %s:\n%s", d->scelta, m);
         else snprintf(testo, sizeof testo, "Non collegato a %s:\nmotivo %d", d->scelta, e);
         vista_esito(ESITO_NO, testo);
@@ -384,7 +481,8 @@ static void passo(lv_timer_t *t)
     richiesta = AZ_NIENTE;
     switch (r) {
         case AZ_CHIUDI: chiudi(); return;
-        case AZ_CERCA: if (scansione == SC_FERMA) vista_elenco(true); break;
+        case AZ_CERCA: if (scansione == SC_FERMA) { d->da_salvate = false; rete_pausa(true); vista_elenco(true); } break;
+        case AZ_SALVATA: scegli_salvata(indice); break;
         case AZ_RETE:
             if (indice < 0 || indice >= d->n_trovate || scansione != SC_FERMA) break;
             memcpy(d->scelta, d->trovate[indice].ssid, sizeof d->scelta);
@@ -393,9 +491,9 @@ static void passo(lv_timer_t *t)
             else vista_password(NULL);
             break;
         case AZ_SALVA: salva(); break;
-        case AZ_ANNULLA: cancella_segreto(); vista_elenco(false); break;
+        case AZ_ANNULLA: cancella_segreto(); if (d->da_salvate) vista_salvate(); else vista_elenco(false); break;
         case AZ_RIPROVA: rete_pausa(true); vista_password(NULL); break;
-        case AZ_ELENCO: rete_pausa(true); vista_elenco(true); break;
+        case AZ_ELENCO: if (d->da_salvate) vista_salvate(); else { rete_pausa(true); vista_elenco(true); } break;
         case AZ_SOSTITUISCI:
             if (indice < 0 || indice >= d->n_salvate) break;
             memoria_togli_rete(d->salvate[indice]);
@@ -404,7 +502,9 @@ static void passo(lv_timer_t *t)
         default: break;
     }
     segui_scansione();
+    if (d && d->stacco && adesso_ms() - dal_ms >= STACCO_MS) { d->stacco = false; prova(); }
     if (attendo_esito) segui_esito();
+    if (d) ritocca_salvate();
 }
 
 void wifi_schermo_apri(void)
@@ -424,9 +524,8 @@ void wifi_schermo_apri(void)
     richiesta = AZ_NIENTE;
     attendo_esito = false;
     aperta = true;
-    rete_pausa(true);
     timer = lv_timer_create(passo, PASSO_MS, NULL);
-    vista_elenco(true);
+    vista_salvate();   // la wifi si ferma solo per cercare reti nuove (AZ_CERCA) o scrivere una password
 }
 
 // Da un altro compito (28/11/2026: BOOT registra subito anche con la schermata aperta): chiede la chiusura, che fa il timer di

@@ -161,6 +161,24 @@ static char ultima_buona[33];
 static volatile int ultimo_rifiuto = 0;
 static struct { uint8_t codice, volte; } rifiuti[RIFIUTI_DISTINTI];
 static uint32_t rifiuti_totali = 0;
+// Ultimo esito per rete salvata (28/11/2026, rete_salvate): -1 mai provata, 0 collegata, altrimenti il motivo. Indici di
+// `reti`; li scrive il gestore degli eventi, li legge la schermata Wifi (interi: una lettura a meta' non esiste).
+static volatile int esito_rete[MAX_RETI];
+
+// Rilegge le reti salvate tenendo, per nome, l'esito di quelle che restano.
+static void rileggi_reti(void)
+{
+    char nomi[MAX_RETI][33];
+    int esiti[MAX_RETI];
+    const int prima = n_reti;
+    for (int i = 0; i < prima; i++) { memcpy(nomi[i], reti[i].ssid, sizeof nomi[i]); esiti[i] = esito_rete[i]; }
+    n_reti = memoria_reti(reti);
+    for (int j = 0; j < MAX_RETI; j++) {
+        int e = -1;
+        for (int i = 0; i < prima && j < n_reti; i++) if (strcmp(nomi[i], reti[j].ssid) == 0) e = esiti[i];
+        esito_rete[j] = e;
+    }
+}
 
 static void segna_rifiuto(int perche)
 {
@@ -264,6 +282,7 @@ static void scegli_e_prova(bool ok)
         }
     }
     viste_salvate = ok ? n_ordine : -1;
+    if (ok) for (int j = 0; j < n_reti; j++) if (!vista[j]) esito_rete[j] = WIFI_REASON_NO_AP_FOUND;
     if (n_ordine == 0) {   // nessuna salvata in vista: un giro alla cieca, dall'ultima buona
         int primo = 0;
         for (int j = 0; j < n_reti; j++) if (strcmp(reti[j].ssid, ultima_buona) == 0) primo = j;
@@ -288,8 +307,11 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
         // mano scaduta (di solito password sbagliata), 2 = autenticazione scaduta, 200 = rete persa, 201 = rete non
         // trovata, 210 = protezione non compatibile (wifi_err_reason_t, esp_wifi_types_generic.h di ESP-IDF v5.5).
         if (dati) ESP_LOGW(TAG, "wifi rifiutato da %s, motivo %d", reti[rete_corrente].ssid, perche);
-        if (provando_nuova) { provando_nuova = false; esito_nuova = perche > 0 ? perche : 1; }
+        // Motivo 8 (WIFI_REASON_ASSOC_LEAVE): siamo noi che ci stacchiamo (rete_pausa, rete_ricarica), non un rifiuto.
+        const bool nostro = perche == WIFI_REASON_ASSOC_LEAVE;
+        if (provando_nuova && !nostro) { provando_nuova = false; esito_nuova = perche > 0 ? perche : 1; }
         if (n_reti == 0) { fase = RETE_NESSUNA_SALVATA; return; }
+        if (dati && !nostro && rete_corrente < n_reti) esito_rete[rete_corrente] = perche > 0 ? perche : 1;
         if (pausa) { fase = RETE_IN_COLLEGAMENTO; return; }   // si riprende all'uscita dalla schermata
         if (scelta_in_corso) return;                           // la scansione di scelta e' gia' partita: decide lei
         segna_rifiuto(perche);
@@ -318,6 +340,7 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
         if (statistiche.ms_wifi == 0) statistiche.ms_wifi = ora_ms();
         fase = RETE_COLLEGATA;
         if (provando_nuova) { provando_nuova = false; esito_nuova = 0; }
+        if (rete_corrente < n_reti) esito_rete[rete_corrente] = 0;
         ESP_LOGI(TAG, "collegato a %s", reti[rete_corrente].ssid);
         collegata_da_registrare = true;   // memoria permanente e telemetria: al primo scambio, non qui (pila piccola)
         xEventGroupSetBits(eventi, BIT_COLLEGATA);
@@ -344,6 +367,7 @@ void rete_avvia(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &evento, NULL, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));   // le reti stanno solo nel nostro spazio NVS
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    for (int j = 0; j < MAX_RETI; j++) esito_rete[j] = -1;
     n_reti = memoria_reti(reti);
     if (!memoria_ultima_rete(ultima_buona, sizeof ultima_buona)) ultima_buona[0] = 0;
     fase = n_reti ? RETE_IN_COLLEGAMENTO : RETE_NESSUNA_SALVATA;
@@ -352,7 +376,7 @@ void rete_avvia(void)
 
 void rete_ricarica(void)
 {
-    n_reti = memoria_reti(reti);
+    rileggi_reti();
     rete_corrente = 0;
     n_ordine = 0;            // l'ordine di prima non vale piu': dopo questa prova si scandisce di nuovo
     esp_wifi_disconnect();   // l'evento di disconnessione fa ripartire il giro con le reti nuove
@@ -383,7 +407,7 @@ void rete_pausa(bool si)
 
 void rete_ricarica_prima(const char *ssid)
 {
-    n_reti = memoria_reti(reti);
+    rileggi_reti();
     rete_corrente = 0;
     for (int i = 0; i < n_reti; i++) if (strcmp(reti[i].ssid, ssid) == 0) rete_corrente = i;
     n_ordine = 0;   // se la nuova non va, si scandisce e si sceglie fra le salvate
@@ -400,6 +424,36 @@ void rete_ricarica_prima(const char *ssid)
 }
 
 int rete_esito_nuova(void) { return esito_nuova; }
+
+int rete_salvate(rete_salvata_t *fuori, int max)
+{
+    int k = 0;
+    for (int i = 0; i < n_reti && k < max; i++, k++) {
+        memcpy(fuori[k].ssid, reti[i].ssid, sizeof fuori[k].ssid);
+        fuori[k].ssid[sizeof fuori[k].ssid - 1] = 0;
+        fuori[k].esito = esito_rete[i];
+        fuori[k].collegata = fase == RETE_COLLEGATA && i == rete_corrente;
+    }
+    return k;
+}
+
+// Le parole per i motivi di rifiuto (wifi_err_reason_t, esp_wifi_types_generic.h di ESP-IDF v5.5, letto il 28/11/2026). Le
+// cause dette sono le piu' frequenti, non le sole: 15 e 204 sono strette di mano scadute, quasi sempre una password sbagliata.
+const char *rete_motivo_parole(int codice)
+{
+    switch (codice) {
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT: case WIFI_REASON_802_1X_AUTH_FAILED:
+            return "password sbagliata";
+        case WIFI_REASON_NO_AP_FOUND: return "non in vista (forse banda 5 GHz o hotspot spento)";
+        case WIFI_REASON_AUTH_EXPIRE: case WIFI_REASON_AUTH_FAIL: return "accesso rifiutato dalla rete";
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY: case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+            return "protezione non compatibile";
+        case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return "segnale troppo debole";
+        case WIFI_REASON_BEACON_TIMEOUT: return "segnale perso";
+        case WIFI_REASON_ASSOC_FAIL: case WIFI_REASON_CONNECTION_FAIL: return "collegamento non riuscito";
+        default: return NULL;
+    }
+}
 
 bool rete_scansiona(void)
 {
