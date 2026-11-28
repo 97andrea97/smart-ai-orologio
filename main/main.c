@@ -8,6 +8,9 @@
 // Nessun segreto nel codice: wifi, indirizzo del ponte, gettone e chiave delle buste li scrive la
 // pagina Orologio dell'app attraverso il cavo, e restano nella memoria dell'orologio (memoria.c).
 // Il PIN non resta nell'orologio: va al PC dentro una busta cifrata, il PC lo confronta con l'impronta.
+// Sblocco con la frase (28/11/2026, al posto del gesto e dello sblocco di un'ora): da bloccato BOOT registra come sempre e il
+// PC sblocca fino a mezzanotte se il messaggio comincia con la frase di sblocco (PROTOCOLLO.md del PC, "sblocco"). La frase
+// la conosce solo il PC: qui non c'e' e lo schermo non la mostra mai.
 //
 // Base: esempio 02_lvgl_demo_v9 e componente VibrationTest del firmware di fabbrica, dal repository
 // ufficiale github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.06 (Apache 2.0).
@@ -59,24 +62,12 @@ static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NU
 // pannello. Da bloccato il pannello si richiudeva da solo (aggiorna_bloccato): con pannello_fisso resta fino a Chiudi.
 static volatile bool pannello_fisso = false;
 static volatile bool prova_suono_richiesta = false;
-// Gesto di sblocco (25/11/2026, al posto del PIN): 9 punti su quasi tutto lo schermo, come lo sblocco di Android. Il gesto
-// e' la sequenza dei punti toccati (1-9 per righe, dall'alto a sinistra): un punto puo' tornare, ma non due volte di fila;
-// da GESTO_MIN a GESTO_MAX punti (regola del PC, pc\gesto.mjs);
-// va al PC nel campo "pin" di "sblocca" e il PC lo confronta con l'impronta, come faceva col PIN.
-// Misure in pixel, assolute: dipendono dallo schermo da 410x502. GESTO_RAGGIO largo apposta, perche' sia sensibile.
-#define GESTO_LATO   390
-#define GESTO_PASSO  130
-#define GESTO_RAGGIO 58
-#define GESTO_MIN    4
-#define GESTO_MAX    16
-#define COLORE_PUNTO  0x3A4048
-#define COLORE_ACCESO 0x7AA9A1
-static lv_obj_t *griglia, *punti[9], *traccia;
-static lv_point_precise_t tratti[GESTO_MAX];
-static char gesto[GESTO_MAX + 1];
-static int n_gesto = 0;
-static int ultimo_x = -1, ultimo_y = -1;   // posizione precedente del dito, per i movimenti veloci
-static bool sbloccato = false;
+// Sblocco (28/11/2026): niente piu' griglia del gesto. `sbloccato` governa solo lo schermo (tasti Stato, Blocca, Aggiorna e
+// il pannello delle risposte): chi decide e' il PC, che rifiuta "stato" e "aggiorna" da bloccato e accetta la voce sempre.
+// Lo scrivono il dialogo, la voce e il compito di LVGL: volatile. `scade_s`: la mezzanotte detta dal PC (secondi), 0 = non detta.
+#define TESTO_BLOCCATO "Bloccato. Tieni premuto BOOT\ne di' la frase di sblocco"
+static volatile bool sbloccato = false;
+static volatile int64_t scade_s = 0;
 // Batteria: letta ogni LETTURA_BATTERIA_OGNI giri della riga di stato (un giro = 2 s, quindi ogni 30 s): assoluta, la
 // percentuale cambia lentamente e ogni lettura e' una chiamata sul bus I2C. -1 = non letta.
 #define LETTURA_BATTERIA_OGNI 15
@@ -165,13 +156,19 @@ static void aggiorna_bloccato(void)
     time_t adesso = time(NULL);
     struct tm t;
     localtime_r(&adesso, &t);
-    if (t.tm_year + 1900 >= 2025) lv_label_set_text_fmt(etichetta_ora, "%02d:%02d", t.tm_hour, t.tm_min);
+    const bool ora_valida = t.tm_year + 1900 >= 2025;
+    if (ora_valida) lv_label_set_text_fmt(etichetta_ora, "%02d:%02d", t.tm_hour, t.tm_min);
     else lv_label_set_text(etichetta_ora, "--:--");   // ora non ancora presa dal wifi
     bool abbinato = memoria_abbinato();
     if (!abbinato) {
         lv_label_set_text(etichetta_messaggio, "Da abbinare: collega il cavo e apri\nsmart-AI > Impostazioni > Orologio");
     }
-    visibile(griglia, abbinato && !sbloccato);
+    // A mezzanotte (la scadenza detta dal PC) lo schermo torna bloccato da solo; senza ora valida decide la prossima risposta del PC.
+    if (sbloccato && scade_s > 0 && ora_valida && (int64_t)adesso >= scade_s) {
+        sbloccato = false;
+        scade_s = 0;
+        if (abbinato) lv_label_set_text(etichetta_messaggio, TESTO_BLOCCATO);
+    }
     visibile(riquadro_sbloccato, abbinato && sbloccato);
     if (pannello_voce && !(abbinato && sbloccato) && !pannello_fisso) visibile(pannello_voce, false);
 }
@@ -316,66 +313,6 @@ static void spedisci(const char *json)
     memset(r.json, 0, sizeof r.json);
 }
 
-static void azzera_gesto(void)
-{
-    n_gesto = 0;
-    ultimo_x = ultimo_y = -1;
-    memset(gesto, 0, sizeof gesto);
-    lv_line_set_points(traccia, tratti, 0);
-    for (int i = 0; i < 9; i++) lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_PUNTO), 0);
-}
-
-// Callback di LVGL sulla griglia (blocco gia' preso): il dito accende i punti che attraversa; al rilascio, se i punti
-// sono abbastanza, il gesto parte per il PC e il disegno si cancella subito (chi guarda non lo vede restare).
-static void gesto_evento(lv_event_t *e)
-{
-    lv_event_code_t c = lv_event_get_code(e);
-    if (c == LV_EVENT_PRESSED) azzera_gesto();
-    if (c == LV_EVENT_PRESSED || c == LV_EVENT_PRESSING) {
-        lv_indev_t *in = lv_indev_active();
-        if (!in) return;
-        lv_point_t p;
-        lv_area_t a;
-        lv_indev_get_point(in, &p);
-        lv_obj_get_coords(griglia, &a);
-        int x = p.x - a.x1, y = p.y - a.y1;
-        // Si controlla tutto il tratto dalla posizione precedente a questa, a passi di 8 px: con un movimento veloce (le
-        // diagonali) il dito puo' saltare un punto fra due letture del touch. Stessa logica del pad dell'app.
-        int x0 = ultimo_x < 0 ? x : ultimo_x, y0 = ultimo_y < 0 ? y : ultimo_y;
-        int dist = abs(x - x0) > abs(y - y0) ? abs(x - x0) : abs(y - y0);
-        int passi = dist / 8 + 1;
-        for (int s = 1; s <= passi && n_gesto < GESTO_MAX; s++) {
-            int sx = x0 + (x - x0) * s / passi, sy = y0 + (y - y0) * s / passi;
-            for (int i = 0; i < 9; i++) {
-                int cx = GESTO_PASSO / 2 + (i % 3) * GESTO_PASSO, cy = GESTO_PASSO / 2 + (i / 3) * GESTO_PASSO;
-                int dx = sx - cx, dy = sy - cy;
-                if (dx * dx + dy * dy > GESTO_RAGGIO * GESTO_RAGGIO) continue;
-                if (n_gesto > 0 && gesto[n_gesto - 1] == '1' + i) break;   // ancora sullo stesso punto
-                gesto[n_gesto] = (char)('1' + i);
-                tratti[n_gesto].x = cx;
-                tratti[n_gesto].y = cy;
-                n_gesto++;
-                lv_line_set_points(traccia, tratti, n_gesto);
-                lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_ACCESO), 0);
-                vibra(15);
-                break;
-            }
-        }
-        ultimo_x = x;
-        ultimo_y = y;
-    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
-        if (n_gesto >= GESTO_MIN) {
-            char json[80];
-            snprintf(json, sizeof json, "{\"t\":\"sblocca\",\"pin\":\"%s\"}", gesto);
-            lv_label_set_text(etichetta_messaggio, "Controllo...");
-            spedisci(json);
-            memset(json, 0, sizeof json);
-        } else if (n_gesto > 0) {
-            lv_label_set_text(etichetta_messaggio, "Almeno 4 punti");
-        }
-        azzera_gesto();
-    }
-}
 static void tocco_stato(lv_event_t *e) { (void)e; vibra(30); lv_label_set_text(etichetta_messaggio, "Chiedo al PC..."); spedisci("{\"t\":\"stato\"}"); }
 static void tocco_blocca(lv_event_t *e) { (void)e; vibra(30); spedisci("{\"t\":\"blocca\"}"); }
 
@@ -432,7 +369,7 @@ static void disegna(void)
     lv_obj_align(etichetta_ora, LV_ALIGN_TOP_MID, 0, 32);
 
     // Prova suono (26/11/2026): in alto a sinistra, accanto all'ora, sempre in vista (da bloccato e da sbloccato, anche non abbinato):
-    // la griglia del gesto comincia piu' in basso e non si tocca. Colore diverso dagli altri tasti perche' e' una prova, non un comando.
+    // non copre i tasti. Colore diverso dagli altri tasti perche' e' una prova, non un comando.
     lv_obj_t *prova = lv_button_create(schermo);
     lv_obj_set_size(prova, 124, 46);
     lv_obj_align(prova, LV_ALIGN_TOP_LEFT, 10, 38);
@@ -463,37 +400,9 @@ static void disegna(void)
     lv_label_set_long_mode(etichetta_messaggio, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(etichetta_messaggio, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(etichetta_messaggio, &lv_font_montserrat_18, 0);
-    lv_label_set_text(etichetta_messaggio, "Disegna il gesto");
+    lv_label_set_text(etichetta_messaggio, TESTO_BLOCCATO);
     lv_obj_align(etichetta_messaggio, LV_ALIGN_TOP_MID, 0, 96);
 
-    griglia = lv_obj_create(schermo);
-    lv_obj_remove_style_all(griglia);
-    lv_obj_set_size(griglia, GESTO_LATO, GESTO_LATO);
-    lv_obj_align(griglia, LV_ALIGN_BOTTOM_MID, 0, -8);
-    lv_obj_add_flag(griglia, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(griglia, LV_OBJ_FLAG_SCROLLABLE);
-    // Il dito resta della griglia: niente scorrimento passato allo schermo (rubava i movimenti in diagonale, 25/11/2026)
-    // e niente "pressione persa" se esce un attimo dal bordo.
-    lv_obj_remove_flag(griglia, LV_OBJ_FLAG_SCROLL_CHAIN | LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_flag(griglia, LV_OBJ_FLAG_PRESS_LOCK);
-    lv_obj_add_event_cb(griglia, gesto_evento, LV_EVENT_ALL, NULL);
-    traccia = lv_line_create(griglia);
-    lv_obj_set_size(traccia, GESTO_LATO, GESTO_LATO);
-    lv_obj_set_pos(traccia, 0, 0);
-    lv_obj_set_style_line_width(traccia, 10, 0);
-    lv_obj_set_style_line_color(traccia, lv_color_hex(COLORE_ACCESO), 0);
-    lv_obj_set_style_line_rounded(traccia, true, 0);
-    lv_obj_remove_flag(traccia, LV_OBJ_FLAG_CLICKABLE);
-    for (int i = 0; i < 9; i++) {
-        punti[i] = lv_obj_create(griglia);
-        lv_obj_remove_style_all(punti[i]);
-        lv_obj_set_size(punti[i], 40, 40);
-        lv_obj_set_style_radius(punti[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(punti[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_PUNTO), 0);
-        lv_obj_remove_flag(punti[i], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(punti[i], GESTO_PASSO / 2 + (i % 3) * GESTO_PASSO - 20, GESTO_PASSO / 2 + (i / 3) * GESTO_PASSO - 20);
-    }
     riquadro_sbloccato = lv_obj_create(schermo);
     lv_obj_remove_style_all(riquadro_sbloccato);
     lv_obj_set_size(riquadro_sbloccato, 380, 300);
@@ -567,7 +476,7 @@ static void aggiorna_da(cJSON *r, bool ok, const char *motivo)
     char riga[96];
     if (!ok) {
         if (strcmp(motivo, "gia_aggiornato") == 0) messaggio("Nessun aggiornamento: e' gia' l'ultima versione");
-        else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio("L'ora e' passata: disegna il gesto"); }
+        else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); }
         else { snprintf(riga, sizeof riga, "Aggiornamento: il PC dice %s", motivo); errore_msg("aggiorna", riga); }
         vibra(60);
         return;
@@ -598,31 +507,31 @@ static void leggi_cod(const cJSON *r)
     voce_pc_ima = cJSON_IsString(c) && strcmp(c->valuestring, "ima") == 0;
 }
 
+// La scadenza dello sblocco (28/11/2026): "scade" in millisecondi dall'epoca, la mezzanotte del PC. Un numero strano non conta.
+static void leggi_scade(const cJSON *r)
+{
+    const cJSON *x = cJSON_GetObjectItemCaseSensitive(r, "scade");
+    if (cJSON_IsNumber(x) && x->valuedouble > 1.7e12) scade_s = (int64_t)(x->valuedouble / 1000.0);
+}
+
 static void gestisci_risposta(const char *inviato, const char *testo)
 {
     cJSON *r = cJSON_Parse(testo);
     bool ok = r && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ok"));
     cJSON *m = r ? cJSON_GetObjectItemCaseSensitive(r, "motivo") : NULL;
     const char *motivo = cJSON_IsString(m) ? m->valuestring : "";
-    // Risposta a sblocca o stato (ha "scade"): dice se il PC sa leggere l'audio leggero (27/11/2026).
-    if (ok && cJSON_GetObjectItemCaseSensitive(r, "scade")) leggi_cod(r);
+    // Risposta a stato (ha "scade"): dice se il PC sa leggere l'audio leggero (27/11/2026) e fino a quando e' sbloccato.
+    if (ok && cJSON_GetObjectItemCaseSensitive(r, "scade")) { leggi_cod(r); leggi_scade(r); }
     char riga[96];
 
-    if (strstr(inviato, "\"sblocca\"")) {
-        if (ok) { sbloccato = true; messaggio("Sbloccato per un'ora.\nTieni premuto BOOT per parlare"); vibra_due(); }
-        else if (strcmp(motivo, "pin_errato") == 0) {
-            cJSON *rim = cJSON_GetObjectItemCaseSensitive(r, "rimasti");
-            snprintf(riga, sizeof riga, "Gesto sbagliato: restano %d tentativi", cJSON_IsNumber(rim) ? rim->valueint : 0);
-            errore_msg("sblocca", riga); vibra(250);
-        } else if (strcmp(motivo, "scollegato") == 0) { errore_msg("sblocca", "Tre gesti sbagliati: orologio scollegato, va riabbinato col cavo"); vibra(250); }
-        else { snprintf(riga, sizeof riga, "Il PC dice: %s", motivo); errore_msg("sblocca", riga); }
-    } else if (strstr(inviato, "\"aggiorna\"")) {
+    if (strstr(inviato, "\"aggiorna\"")) {
         aggiorna_da(r, ok, motivo);
     } else if (strstr(inviato, "\"blocca\"")) {
-        sbloccato = false; messaggio("Bloccato"); vibra(60);
+        sbloccato = false; scade_s = 0; messaggio("Bloccato"); vibra(60);
     } else {
-        if (ok) { messaggio("PC raggiungibile, orologio sbloccato"); vibra(60); }
-        else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio("L'ora e' passata: disegna il gesto"); vibra(60); }
+        // Dopo un riavvio l'orologio si crede bloccato: "stato" (all'avvio e col tasto) gli dice com'e' davvero sul PC.
+        if (ok) { sbloccato = true; messaggio("PC raggiungibile, orologio sbloccato"); vibra(60); }
+        else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); vibra(60); }
         else { snprintf(riga, sizeof riga, "Il PC dice: %s", motivo); errore_msg("stato", riga); }
     }
     cJSON_Delete(r);
@@ -631,7 +540,7 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 // Dove e' nato un errore del dialogo, per la telemetria: la parola dice a che richiesta appartiene.
 static const char *origine_di(const char *json)
 {
-    return strstr(json, "\"sblocca\"") ? "sblocca" : strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : "stato";
+    return strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : "stato";
 }
 
 // Telemetria (telemetria.c): quando il dialogo non ha niente in coda e la voce non lavora, spedisce al PC cio' che l'orologio ha da
@@ -674,7 +583,7 @@ static void dialogo(void *arg)
             else { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
         }
         memset(&r, 0, sizeof r);
-        memset(con, 0, sizeof con);   // dentro c'e' anche il gesto, quando il messaggio e' "sblocca"
+        memset(con, 0, sizeof con);
         memset(risposta, 0, sizeof risposta);
     }
 }
@@ -740,8 +649,8 @@ static void rifiuto_voce(const char *motivo)
     char riga[96];
     vibra(250);
     telemetria_errore("pc", motivo);   // il codice del PC (formato, incompleto, bloccato...), mai testo di chi parla
-    // Bloccato: il pannello si chiude con lo sblocco (aggiorna_bloccato), la frase va sopra la griglia del gesto.
-    if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio("L'ora e' passata: disegna il gesto"); return; }
+    // Bloccato (un PC di prima del 28/11/2026, che da bloccato rifiuta la voce): il pannello si chiude (aggiorna_bloccato).
+    if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); return; }
     if (strcmp(motivo, "incompleto") == 0) snprintf(riga, sizeof riga, "L'audio e' arrivato a meta': riprova");
     else if (strcmp(motivo, "troppo_lungo") == 0) snprintf(riga, sizeof riga, "Audio troppo lungo per il PC");
     else if (strcmp(motivo, "troppi_aperti") == 0) snprintf(riga, sizeof riga, "Troppi messaggi aperti: chiudine qualcuno nell'app");
@@ -1001,6 +910,43 @@ static bool chiedi_stato_voce(char *risposta)
         rifiuto_voce(cJSON_IsString(m) ? m->valuestring : "risposta non valida");
         cJSON_Delete(r);
         return false;
+    }
+    // Sblocco con la frase (28/11/2026, PROTOCOLLO.md del PC). "ok": questo messaggio ha sbloccato fino a mezzanotte, e la
+    // risposta e' quella di sempre. "no": non cominciava con la frase; il lavoro e' finito e la spiegazione sta in
+    // risposta (o nota): resta nel pannello fino a Chiudi, senza la trascrizione (puo' essere di chiunque abbia l'orologio).
+    // "scollegato": troppi tentativi, il PC ha dimenticato l'orologio.
+    cJSON *sb = cJSON_GetObjectItemCaseSensitive(r, "sblocco");
+    const char *sblocco = cJSON_IsString(sb) ? sb->valuestring : "";
+    if (strcmp(sblocco, "no") == 0 || strcmp(sblocco, "scollegato") == 0) {
+        const bool via = strcmp(sblocco, "scollegato") == 0;
+        cJSON *spiega = cJSON_GetObjectItemCaseSensitive(r, "risposta");
+        if (!cJSON_IsString(spiega) || !spiega->valuestring[0]) spiega = cJSON_GetObjectItemCaseSensitive(r, "nota");
+        cJSON *rim = cJSON_GetObjectItemCaseSensitive(r, "rimasti");
+        int k = snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s",
+                         via ? "Orologio scollegato: va riabbinato col cavo"
+                             : cJSON_IsString(spiega) && spiega->valuestring[0] ? spiega->valuestring
+                             : "Bloccato: il primo messaggio del giorno comincia con la frase di sblocco");
+        if (!via && cJSON_IsNumber(rim) && k > 0 && k < RISPOSTA_VOCE_CAP)
+            snprintf(schermo_voce + k, RISPOSTA_VOCE_CAP + 64 - (size_t)k, "\n\n(tentativi rimasti: %d)", rim->valueint);
+        sbloccato = false;
+        scade_s = 0;
+        pannello_fisso = true;   // da bloccato il pannello si richiuderebbe da solo (aggiorna_bloccato)
+        bsp_display_lock(0);
+        visibile(etichetta_tempi, false);   // i tempi del giro prima non appartengono a questo esito
+        bsp_display_unlock();
+        mostra_voce(schermo_voce, true);
+        stato_voce(via ? "" : TESTO_BLOCCATO, false);
+        telemetria_errore("sblocco", via ? "scollegato" : "frase mancante");   // solo l'esito, mai cio' che e' stato detto
+        vibra(250);
+        cJSON_Delete(r);
+        return false;
+    }
+    // Una risposta del PC a un messaggio vuol dire che il PC lo ha accettato da sbloccato (da bloccato risponde solo con "no"):
+    // vale anche dopo un riavvio dell'orologio, quando lo schermo si crede bloccato e il PC no.
+    if (strcmp(sblocco, "ok") == 0) leggi_scade(r);
+    if (!sbloccato && (strcmp(sblocco, "ok") == 0 || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "fine")))) {
+        sbloccato = true;
+        if (strcmp(sblocco, "ok") == 0) vibra_due();
     }
     cJSON *t = cJSON_GetObjectItemCaseSensitive(r, "testo");
     cJSON *ri = cJSON_GetObjectItemCaseSensitive(r, "risposta");
@@ -1272,7 +1218,7 @@ static void parla(void *arg)
         // Nessun caso muto (25/11/2026): ogni pressione da' un segno, anche quando non si puo' registrare.
         if (wifi_schermo_aperto()) { vibra(250); continue; }   // la schermata Wifi ha fermato la rete: prima si chiude
         if (!memoria_abbinato()) { messaggio("Voce: orologio non abbinato al PC"); vibra(250); continue; }
-        if (!sbloccato) { messaggio("Disegna il gesto, poi tieni premuto BOOT per parlare"); continue; }
+        // Da bloccato si registra lo stesso (28/11/2026): e' il PC che sblocca, se il messaggio comincia con la frase.
         // Un messaggio nuovo smette di seguire il precedente: la sua risposta resta nell'app.
         segui = registra_e_manda(risposta);   // voce_occupata resta vero: e' stato scritto alla pressione di BOOT
         if (!segui) rete_veloce(false);
@@ -1401,6 +1347,9 @@ void app_main(void)
     // altrimenti al prossimo riavvio (PWR) torna il precedente.
     if (aggiorna_in_prova()) {
         messaggio("Programma nuovo: controllo che parli col PC...");
+        spedisci("{\"t\":\"stato\"}");
+    } else if (memoria_abbinato()) {
+        // Sblocco del giorno (28/11/2026): dopo un riavvio lo schermo si crede bloccato; "stato" chiede al PC com'e' davvero.
         spedisci("{\"t\":\"stato\"}");
     }
 }
