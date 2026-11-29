@@ -213,3 +213,31 @@ void memoria_imposta_velocita(int v)
     nvs_commit(h);
     nvs_close(h);
 }
+
+// Segreto dell'approvatore (29/11/2026, approvazioni dall'orologio, PROTOCOLLO.md del PC): 64 esadecimali minuscoli, generati
+// dall'orologio e tenuti solo qui. Si scrive PRIMA di mandarlo al PC; non va mai nel registro ne' sullo schermo.
+bool memoria_segreto_approva(char hex[65])
+{
+    if (!leggi_testo("appr", hex, 65)) { hex[0] = 0; return false; }
+    if (strlen(hex) == 64) return true;
+    memset(hex, 0, 65);
+    return false;
+}
+
+bool memoria_imposta_segreto_approva(const char *hex)
+{
+    nvs_handle_t h;
+    if (strlen(hex) != 64 || !apri(NVS_READWRITE, &h)) return false;
+    bool ok = nvs_set_str(h, "appr", hex) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+void memoria_togli_segreto_approva(void)
+{
+    nvs_handle_t h;
+    if (!apri(NVS_READWRITE, &h)) return;
+    nvs_erase_key(h, "appr");
+    nvs_commit(h);
+    nvs_close(h);
+}

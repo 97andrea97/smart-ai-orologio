@@ -40,6 +40,7 @@
 #include "wifi_schermo.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "mbedtls/base64.h"
 
 static const char *TAG = "smart-ai";
@@ -134,7 +135,8 @@ static volatile uint32_t acceso_dal = 0;   // quando si e' acceso l'ultima volta
 static volatile uint32_t ultimo_rapporto = 0;
 static volatile bool mai_rapportato = true;
 
-typedef struct { char json[96]; } richiesta_t;
+// 160 (29/11/2026, era 96): ci sta "approva" con id e segreto (circa 132 caratteri).
+typedef struct { char json[160]; } richiesta_t;
 
 static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
@@ -494,13 +496,15 @@ static void cambiato_dal_cavo(void)
     bsp_display_unlock();
 }
 
-static void spedisci(const char *json)
+// true se il messaggio e' in coda. La copia sulla pila si azzera sempre (puo' contenere il segreto dell'approvatore).
+static bool spedisci(const char *json)
 {
     richiesta_t r;
     strncpy(r.json, json, sizeof r.json - 1);
     r.json[sizeof r.json - 1] = 0;
-    if (xQueueSend(richieste, &r, 0) != pdTRUE) return;
+    const bool ok = xQueueSend(richieste, &r, 0) == pdTRUE;
     memset(r.json, 0, sizeof r.json);
+    return ok;
 }
 
 static void tocco_stato(lv_event_t *e) { (void)e; vibra(30); lv_label_set_text(etichetta_messaggio, "Chiedo al PC..."); spedisci("{\"t\":\"stato\"}"); }
@@ -785,8 +789,269 @@ static void punto_visto_controlla(uint32_t t)
     spedisci(json);
 }
 
-// Il contenitore della schermata, creato una volta (disegna): i tasti Ripeti, Pausa, Velocizza, le sezioni, poi Stato, Blocca,
-// Aggiorna.
+// ---- approvazioni dall'orologio (29/11/2026) ----------------------------------------------------------------------
+// Decisione del 29/11/2026: le richieste di approvazione (chiavi dei comandi, pubblicazioni) si approvano anche da qui, con due
+// tocchi: "Si'" diventa "Confermo" per CONFERMA_MS, e solo il secondo tocco manda "approva" (PROTOCOLLO.md del PC,
+// "Approvazioni dall'orologio"). Il segreto che apre la serratura `orologio` lo genera l'orologio col generatore hardware
+// (esp_fill_random, con la wifi accesa: numeri veri), lo scrive in NVS PRIMA di mandarlo e non lo mostra ne' lo scrive nel
+// registro; al PC va solo dentro le buste cifrate. Finche' il PC non dice `ser` si rimanda "approvatore" ogni
+// APPROVATORE_OGNI_MS. Le richieste si chiedono insieme al punto (stesso ritmo, `ritocco`) e stanno in cima alla schermata
+// dell'assistente, una scheda per richiesta; una richiesta nuova vibra in ogni modalita' tranne Silenzioso.
+#define RICHIESTE_MAX 3                       // OROLOGIO_RICHIESTE_MAX del PC: le altre restano sul telefono
+#define CONFERMA_MS   5000                    // il tempo per il secondo tocco ("Confermo"), poi torna "Si'"
+// Una richiesta di diventare approvatore vive sul PC VITA_RICHIESTA_SERRATURA_MS (10 minuti) e ne resta una sola in attesa:
+// rimandarla piu' spesso farebbe solo suonare il telefono di nuovo. Lo stesso numero, non scalato.
+#define APPROVATORE_OGNI_MS (10 * 60 * 1000)
+#define COLORE_LIVE 0xE06C5A
+typedef struct { char id[33]; char t[84]; char d[204]; char v[48]; bool live; } richiesta_app_t;
+static richiesta_app_t *rich = NULL;          // PSRAM, RICHIESTE_MAX; si tocca col blocco di LVGL
+static int n_rich = 0, n_rich_tot = 0;
+static bool appr_ser = false;                 // il PC ha la serratura `orologio` (solo il dialogo)
+static bool richieste_mai = true;             // nessun elenco ancora disegnato
+static char rich_firma[RICHIESTE_MAX * 33 + 4];   // gli id a schermo in fila: lo stesso elenco non si ridisegna
+static char rich_viste[RICHIESTE_MAX * 33 + 4];   // gli id gia' segnalati con la vibrazione (solo il dialogo)
+static char appr_riga[72];                    // la riga discreta sullo stato dell'approvatore, "" = niente
+static lv_obj_t *box_rich = NULL;
+static lv_obj_t *si_tasto[RICHIESTE_MAX], *no_tasto[RICHIESTE_MAX], *si_testo[RICHIESTE_MAX];
+static uint32_t conferma_fino[RICHIESTE_MAX];  // 0 = "Si'", altrimenti fino a quando vale "Confermo"
+static uint32_t approvatore_inviato_ms = 0;
+static bool approvatore_mai = true;
+
+// Primo e secondo tocco su "Si'". Callback di LVGL, blocco gia' preso.
+static void tocco_si(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!rich || k < 0 || k >= n_rich || !si_testo[k]) return;
+    const uint32_t t = adesso_ms();
+    if (!conferma_fino[k] || (int32_t)(t - conferma_fino[k]) >= 0) {
+        conferma_fino[k] = (t + CONFERMA_MS) | 1;
+        lv_label_set_text(si_testo[k], "Confermo");
+        vibra(30);
+        return;
+    }
+    conferma_fino[k] = 0;
+    char s[65], json[160];
+    if (!memoria_segreto_approva(s)) { lv_label_set_text(etichetta_messaggio, "Approvazioni: l'orologio non e' ancora approvatore"); vibra(250); return; }
+    snprintf(json, sizeof json, "{\"t\":\"approva\",\"id\":\"%.32s\",\"segreto\":\"%.64s\"}", rich[k].id, s);
+    const bool in_coda = spedisci(json);
+    memset(s, 0, sizeof s);
+    memset(json, 0, sizeof json);
+    if (!in_coda) { lv_label_set_text(etichetta_messaggio, "Approvazione non partita: riprova"); vibra(250); lv_label_set_text(si_testo[k], "Si'"); return; }
+    lv_label_set_text(si_testo[k], "Invio...");
+    abilita(si_tasto[k], false);
+    abilita(no_tasto[k], false);
+    vibra(90);   // non vibra_due: aspetterebbe 220 ms col blocco di LVGL preso
+}
+
+static void tocco_no(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!rich || k < 0 || k >= n_rich) return;
+    char json[96];
+    snprintf(json, sizeof json, "{\"t\":\"nega\",\"id\":\"%.32s\"}", rich[k].id);
+    if (!spedisci(json)) { lv_label_set_text(etichetta_messaggio, "Risposta non partita: riprova"); vibra(250); return; }
+    conferma_fino[k] = 0;
+    abilita(si_tasto[k], false);
+    abilita(no_tasto[k], false);
+    vibra(60);
+}
+
+// "Confermo" non toccato in tempo torna "Si'". Timer di LVGL (blocco gia' preso).
+static void timer_conferma(lv_timer_t *tm)
+{
+    (void)tm;
+    const uint32_t t = adesso_ms();
+    for (int k = 0; k < RICHIESTE_MAX; k++) {
+        if (!conferma_fino[k] || (int32_t)(t - conferma_fino[k]) < 0) continue;
+        conferma_fino[k] = 0;
+        if (si_testo[k]) lv_label_set_text(si_testo[k], "Si'");
+    }
+}
+
+// Le schede in cima alla schermata, da `rich`. Col blocco di LVGL preso.
+static void disegna_richieste_bloccato(void)
+{
+    lv_obj_clean(box_rich);
+    memset(si_tasto, 0, sizeof si_tasto);
+    memset(no_tasto, 0, sizeof no_tasto);
+    memset(si_testo, 0, sizeof si_testo);
+    memset(conferma_fino, 0, sizeof conferma_fino);
+    for (int k = 0; k < n_rich; k++) {
+        const richiesta_app_t *q = &rich[k];
+        lv_obj_t *c = lv_obj_create(box_rich);
+        lv_obj_remove_style_all(c);
+        lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(c, lv_color_hex(q->live ? 0x3A1E1E : COLORE_VOCE), 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(c, 12, 0);
+        lv_obj_set_style_pad_all(c, 10, 0);
+        lv_obj_set_style_pad_row(c, 6, 0);
+        if (q->live) { lv_obj_set_style_border_color(c, lv_color_hex(COLORE_LIVE), 0); lv_obj_set_style_border_width(c, 2, 0); }
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        if (q->live) lv_label_set_text(scritta_punto(c, &lv_font_montserrat_18, COLORE_LIVE), "PUBBLICAZIONE LIVE");
+        lv_label_set_text(scritta_punto(c, &lv_font_montserrat_18, 0xFFFFFF), q->t[0] ? q->t : "Richiesta di approvazione");
+        if (q->d[0]) lv_label_set_text(scritta_punto(c, &lv_font_montserrat_16, COLORE_TENUE), q->d);
+        if (q->v[0]) lv_label_set_text_fmt(scritta_punto(c, &lv_font_montserrat_16, COLORE_TENUE), "Chiave: %s", q->v);
+        lv_obj_t *fila = lv_obj_create(c);
+        lv_obj_remove_style_all(fila);
+        lv_obj_set_size(fila, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(fila, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(fila, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(fila, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(fila, LV_OBJ_FLAG_SCROLLABLE);
+        si_tasto[k] = tasto_voce(fila, "Si'", tocco_si, k, &si_testo[k]);
+        no_tasto[k] = tasto_voce(fila, "No", tocco_no, k, NULL);
+    }
+    if (n_rich_tot > n_rich) lv_label_set_text_fmt(scritta_punto(box_rich, &lv_font_montserrat_16, COLORE_TENUE), "+%d sul telefono", n_rich_tot - n_rich);
+    if (appr_riga[0]) lv_label_set_text(scritta_punto(box_rich, &lv_font_montserrat_16, COLORE_TENUE), appr_riga);
+    visibile(box_rich, n_rich > 0 || appr_riga[0]);
+}
+
+static void ridisegna_richieste(void)
+{
+    if (!box_rich || !rich) return;
+    bsp_display_lock(0);
+    disegna_richieste_bloccato();
+    bsp_display_unlock();
+}
+
+// Se serve, manda "approvatore" (dal dialogo, dopo un elenco con ser falso). Il segreto si genera solo se non c'e', e si
+// scrive in NVS prima dell'invio: se la busta parte e la risposta si perde, l'orologio ha gia' il segreto che il PC conosce.
+static void approvatore_se_serve(void)
+{
+    if (appr_ser) { if (appr_riga[0]) { appr_riga[0] = 0; ridisegna_richieste(); } return; }
+    const uint32_t t = adesso_ms();
+    if (!approvatore_mai && t - approvatore_inviato_ms < APPROVATORE_OGNI_MS) return;
+    char s[65];
+    if (!memoria_segreto_approva(s)) {
+        uint8_t b[32];
+        esp_fill_random(b, sizeof b);
+        for (int i = 0; i < 32; i++) snprintf(s + 2 * i, 3, "%02x", b[i]);
+        memset(b, 0, sizeof b);
+        if (!memoria_imposta_segreto_approva(s)) { memset(s, 0, sizeof s); ESP_LOGW(TAG, "approvatore: segreto non salvato"); return; }
+    }
+    char json[160];
+    snprintf(json, sizeof json, "{\"t\":\"approvatore\",\"segreto\":\"%.64s\"}", s);
+    const bool in_coda = spedisci(json);
+    memset(s, 0, sizeof s);
+    memset(json, 0, sizeof json);
+    if (!in_coda) return;   // coda piena: al prossimo elenco
+    approvatore_inviato_ms = t;
+    approvatore_mai = false;
+}
+
+// Risposta a "richieste" (dialogo): il JSON si legge senza blocco, il blocco solo per scambiare e ridisegnare.
+static void richieste_ricevi(const cJSON *r)
+{
+    if (!rich) return;
+    appr_ser = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ser"));
+    richiesta_app_t nuove[RICHIESTE_MAX];
+    memset(nuove, 0, sizeof nuove);
+    int k = 0;
+    const cJSON *x = NULL;
+    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(r, "r")) {
+        if (k >= RICHIESTE_MAX) break;
+        richiesta_app_t *q = &nuove[k];
+        copia(q->id, sizeof q->id, cJSON_GetObjectItemCaseSensitive(x, "id"));
+        if (!q->id[0]) continue;
+        copia(q->t, sizeof q->t, cJSON_GetObjectItemCaseSensitive(x, "t"));
+        copia(q->d, sizeof q->d, cJSON_GetObjectItemCaseSensitive(x, "d"));
+        copia(q->v, sizeof q->v, cJSON_GetObjectItemCaseSensitive(x, "v"));
+        q->live = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "live"));
+        k++;
+    }
+    const cJSON *n = cJSON_GetObjectItemCaseSensitive(r, "n");
+    const int tot = cJSON_IsNumber(n) && n->valueint >= k ? n->valueint : k;
+    char firma[sizeof rich_firma];
+    firma[0] = 0;
+    bool nuova = false;
+    for (int i = 0; i < k; i++) {
+        strncat(firma, nuove[i].id, sizeof firma - strlen(firma) - 1);
+        if (!strstr(rich_viste, nuove[i].id)) nuova = true;
+    }
+    snprintf(rich_viste, sizeof rich_viste, "%s", firma);
+    if (nuova && modalita != MODALITA_SILENZIOSO) vibra_due();
+    if (!richieste_mai && strcmp(firma, rich_firma) == 0 && tot == n_rich_tot) return;
+    bsp_display_lock(0);
+    memcpy(rich, nuove, sizeof nuove);
+    n_rich = k;
+    n_rich_tot = tot;
+    snprintf(rich_firma, sizeof rich_firma, "%s", firma);
+    richieste_mai = false;
+    if (box_rich) disegna_richieste_bloccato();
+    bsp_display_unlock();
+}
+
+// Le risposte del PC ai messaggi delle approvazioni (dialogo). Bloccato: lo schermo torna a quello di blocco.
+static void approvazioni_risposta(const char *inviato, const cJSON *r, bool ok, const char *motivo)
+{
+    if (!ok && strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); return; }
+    if (strstr(inviato, "\"richieste\"")) {
+        if (ok) { richieste_ricevi(r); approvatore_se_serve(); }
+        return;
+    }
+    if (strstr(inviato, "\"approvatore\"")) {
+        if (ok) snprintf(appr_riga, sizeof appr_riga, "Approvazioni: in attesa del si' sul telefono");
+        else if (strcmp(motivo, "senza_telefono") == 0) snprintf(appr_riga, sizeof appr_riga, "Approvazioni: nessun telefono abbinato");
+        else if (strcmp(motivo, "formato") == 0) {   // segreto rovinato: se ne fa uno nuovo al prossimo elenco
+            memoria_togli_segreto_approva();
+            approvatore_mai = true;
+            snprintf(appr_riga, sizeof appr_riga, "Approvazioni: riprovo");
+        } else snprintf(appr_riga, sizeof appr_riga, "Approvazioni: il PC dice %.40s", motivo);
+        ridisegna_richieste();
+        return;
+    }
+    // "approva" o "nega": un tocco di chi porta l'orologio, quindi l'esito si dice sempre.
+    const bool si = strstr(inviato, "\"approva\"") != NULL;
+    if (ok) {
+        messaggio(si ? "Approvato" : "Negato");
+    } else {
+        char riga[80];
+        const cJSON *rim = cJSON_GetObjectItemCaseSensitive(r, "rimasti");
+        if (strcmp(motivo, "materiale") == 0 && cJSON_IsNumber(rim) && rim->valueint <= 0) {
+            // La serratura `orologio` e' stata tolta: il segreto non vale piu'. Uno nuovo al prossimo elenco.
+            memoria_togli_segreto_approva();
+            appr_ser = false;
+            approvatore_mai = true;
+            snprintf(riga, sizeof riga, "Approvazioni tolte: chiedo di nuovo il si' al telefono");
+        } else if (strcmp(motivo, "materiale") == 0) {
+            snprintf(riga, sizeof riga, "Segreto rifiutato: restano %d tentativi", cJSON_IsNumber(rim) ? rim->valueint : 0);
+        } else if (strcmp(motivo, "non_approvatore") == 0) {
+            approvatore_mai = true;
+            snprintf(riga, sizeof riga, "Orologio non approvatore: chiedo il si' al telefono");
+        } else {
+            snprintf(riga, sizeof riga, "%s",
+                     strcmp(motivo, "scaduta") == 0 ? "Richiesta scaduta"
+                     : strcmp(motivo, "decisa") == 0 ? "Richiesta gia' decisa"
+                     : strcmp(motivo, "non_ammessa") == 0 ? "Questa la decide il telefono"
+                     : strcmp(motivo, "voce_inesistente") == 0 ? "Chiave inesistente: richiesta caduta"
+                     : strcmp(motivo, "formato") == 0 ? "Richiesta non valida"
+                     : "Il PC non ha accettato");
+        }
+        errore_msg(si ? "approva" : "nega", riga);
+        vibra(250);
+    }
+    spedisci("{\"t\":\"richieste\"}");   // l'elenco cambia comunque
+}
+
+// Il riquadro delle richieste in cima alla schermata (creato una volta, da disegna_assistente).
+static void disegna_box_richieste(lv_obj_t *genitore)
+{
+    box_rich = lv_obj_create(genitore);
+    lv_obj_remove_style_all(box_rich);
+    lv_obj_set_size(box_rich, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(box_rich, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(box_rich, 8, 0);
+    lv_obj_remove_flag(box_rich, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(box_rich, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(box_rich, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_create(timer_conferma, 500, NULL);
+}
+
+// Il contenitore della schermata, creato una volta (disegna): le richieste da approvare, i tasti Ripeti, Pausa, Velocizza, le
+// sezioni, poi Stato, Blocca, Aggiorna.
 static void disegna_assistente(lv_obj_t *schermo)
 {
     assistente = lv_obj_create(schermo);
@@ -799,6 +1064,7 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_set_style_pad_bottom(assistente, 16, 0);
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
+    disegna_box_richieste(assistente);          // le approvazioni in cima (29/11/2026)
     crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio (29/11/2026)
     sezioni = lv_obj_create(assistente);
     lv_obj_remove_style_all(sezioni);
@@ -986,6 +1252,13 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 
     // Schermata dell'assistente (29/11/2026). "punto" e "punto_visto" vanno in silenzio (si chiedono da soli); "punto_letto"
     // e' un tocco: se non arriva lo si dice. Bloccato: lo schermo torna a quello di blocco.
+    // Approvazioni dall'orologio (29/11/2026).
+    if (strstr(inviato, "\"richieste\"") || strstr(inviato, "\"approvatore\"") || strstr(inviato, "\"approva\"")
+        || strstr(inviato, "\"nega\"")) {
+        approvazioni_risposta(inviato, r, ok, motivo);
+        cJSON_Delete(r);
+        return;
+    }
     const bool di_punto = strstr(inviato, "\"punto\"") || strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_visto\"");
     if (di_punto) {
         if (!ok && strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); }
@@ -1014,7 +1287,8 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 // Dove e' nato un errore del dialogo, per la telemetria: la parola dice a che richiesta appartiene.
 static const char *origine_di(const char *json)
 {
-    return strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto" : "stato";
+    return strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto"
+         : strstr(json, "\"approva") || strstr(json, "\"nega\"") || strstr(json, "\"richieste\"") ? "approva" : "stato";
 }
 
 // Telemetria (telemetria.c): quando il dialogo non ha niente in coda e la voce non lavora, spedisce al PC cio' che l'orologio ha da
@@ -1052,7 +1326,8 @@ static void dialogo(void *arg)
             // si dice. L'esito dello scambio, o il suo errore, prende poi il posto di questa riga.
             // Le richieste che l'orologio fa da solo (il punto e il suo "visto") non scrivono ne' vibrano: ogni 30 s, senza rete,
             // sarebbero un errore che nessuno ha chiesto.
-            const bool di_fondo = strstr(r.json, "\"punto\"") || strstr(r.json, "\"punto_visto\"");
+            const bool di_fondo = strstr(r.json, "\"punto\"") || strstr(r.json, "\"punto_visto\"") || strstr(r.json, "\"richieste\"")
+                                  || strstr(r.json, "\"approvatore\"");
             if (rete_fase() == RETE_IN_COLLEGAMENTO && !di_fondo) messaggio("Wifi in collegamento");
             ponte_esito_t e = ponte_scambia(json, risposta, PUNTO_CAP);
             if (e == PONTE_OK) {
@@ -1898,6 +2173,7 @@ static void ritocco(void *arg)
             punto_da_chiedere = false;
             punto_chiesto_ms = t;
             spedisci("{\"t\":\"punto\"}");
+            spedisci("{\"t\":\"richieste\"}");   // le approvazioni, allo stesso ritmo (29/11/2026)
         }
         punto_visto_controlla(t);
         vTaskDelay(pdMS_TO_TICKS(2000));
@@ -1926,6 +2202,7 @@ void app_main(void)
     punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     punto_nuovo = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!punto || !punto_nuovo) { free(punto); free(punto_nuovo); punto = punto_nuovo = NULL; }
+    rich = heap_caps_calloc(RICHIESTE_MAX, sizeof(richiesta_app_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     telemetria_avvia();   // la coda degli eventi per il PC, nella PSRAM; prima dei compiti che la riempiono
     richieste = xQueueCreate(4, sizeof(richiesta_t));
 
@@ -1948,7 +2225,7 @@ void app_main(void)
     seriale_avvia(cambiato_dal_cavo);
     rete_avvia();
     xTaskCreate(dialogo, "dialogo", 8192, NULL, 5, NULL);
-    xTaskCreate(ritocco, "ritocco", 3072, NULL, 2, NULL);
+    xTaskCreate(ritocco, "ritocco", 4096, NULL, 2, NULL);   // 4096 dal 29/11/2026: cura della batteria e richiesta_t da 160
 
     gpio_config_t boot = {
         .pin_bit_mask = 1ULL << TASTO_BOOT,

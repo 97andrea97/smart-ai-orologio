@@ -51,3 +51,7 @@ void memoria_imposta_modalita(int m);
 #define VELOCITA_N 4
 int memoria_velocita(void);            // 0 (velocita' 1) se non salvata
 void memoria_imposta_velocita(int v);
+// Segreto dell'approvatore (29/11/2026): 64 esadecimali minuscoli, solo nell'orologio. false se non c'e' (o e' rovinato).
+bool memoria_segreto_approva(char hex[65]);
+bool memoria_imposta_segreto_approva(const char *hex);   // false se non scritto
+void memoria_togli_segreto_approva(void);
