@@ -65,13 +65,25 @@ static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NU
 #define FASCIA_MAX_CAR 72
 // Da bloccato il pannello si richiude da solo (aggiorna_bloccato): con pannello_fisso resta fino a Chiudi (un rifiuto del PC).
 static volatile bool pannello_fisso = false;
-// Modalita' (29/11/2026, al posto di "Prova suono"): il tasto in alto a sinistra passa a giro Silenzioso -> Vibrazione -> Volume,
-// salvata in NVS (memoria.c). Decide come avvisa una risposta: Volume la legge da sola, le altre mostrano "Ascolta" (che chiede
-// la lettura a `parla`, ascolta_richiesta). La scrive il compito di LVGL, la legge la voce.
+// Modalita' del suono (29/11/2026, al posto di "Prova suono"; dal 29/11 sera nella schermata Impostazioni, non piu' in alto a
+// sinistra): passa a giro Silenzioso -> Vibrazione -> Volume, salvata in NVS (memoria.c). Decide come avvisa una risposta:
+// Volume la legge da sola, le altre mostrano "Ascolta" (che chiede la lettura a `parla`, ascolta_richiesta). La scrive il compito
+// di LVGL, la legge la voce.
 static volatile int modalita = MODALITA_VIBRAZIONE;
 static volatile bool ascolta_richiesta = false;
 static volatile bool ascoltabile = false;   // la risposta mostrata ha la voce pronta sul PC (campo audio): Ripeti funziona
 static lv_obj_t *tasto_modalita_testo = NULL;
+// Modalita' di consumo (29/11/2026, salvata in NVS come quella del suono; di partenza Risparmio): Risparmio = a schermo spento
+// l'orologio non chiama mai il PC da solo (solo quando serve: la voce, la risposta che sta aspettando, un aggiornamento, un
+// messaggio che l'utente stesso manda); In ascolto = a schermo spento chiede `richieste` ogni RICHIESTE_SPENTO_OGNI_MS, e una
+// richiesta nuova vibra e accende lo schermo. La scrive il compito di LVGL, la leggono ritocco e dialogo.
+static volatile int consumo = CONSUMO_RISPARMIO;
+static lv_obj_t *tasto_consumo_testo = NULL;
+// Schermata Impostazioni (29/11/2026): al posto dei tasti sparsi. Suono, Consumo, Wifi, Aggiorna, Stato, Blocca e Indietro,
+// in una lista che scorre, creata una volta e nascosta (nessun oggetto nuovo a runtime). Si apre dal tasto Impostazioni in fondo
+// alla schermata dell'assistente e si chiude da sola quando l'orologio si blocca.
+static lv_obj_t *impostazioni = NULL;
+static volatile bool in_impostazioni = false;
 // Ripeti, Pausa, Velocizza (29/11/2026): sempre sotto il messaggio, nella schermata dell'assistente e nel pannello della risposta.
 // `leggendo`: una lettura e' in corso (scarico o suono), lo scrive `parla`; `pausa_dal`: da quando e' in pausa (0 = no);
 // `velocita`: indice in VELOCITA_PC, salvato in NVS, vale dalla prossima lettura.
@@ -153,17 +165,13 @@ static lv_obj_t *velo = NULL;   // copre tutto a schermo spento e assorbe i tocc
 static bool batt_in_carica = false;
 static int batt_mv = -1;   // tensione in millivolt, -1 = non letta
 // Misura della batteria (25/11/2026, PROTOCOLLO.md del PC, "Batteria"): ogni messaggio al PC porta "batt" (percentuale,
-// carica, tensione, schermo acceso adesso, secondi di schermo acceso e secondi dall'avvio, versione) e, se per
-// BATTERIA_RAPPORTO_MS non e' partito niente, l'orologio manda {"t":"batteria"} da solo. Lo stesso numero sta in
-// pc/regole.mjs (BATTERIA_RAPPORTO_MS): RELATIVO alla risoluzione della percentuale (un punto intero, circa ogni 10 minuti
-// a schermo spento) e al costo di un invio (1-2 s di radio, meno dello 0,3% del tempo).
-#define BATTERIA_RAPPORTO_MS (10 * 60 * 1000)
+// carica, tensione, schermo acceso adesso, secondi di schermo acceso e secondi dall'avvio, versione).
+// Dal 29/11/2026 NON c'e' piu' il rapporto autonomo ogni 10 minuti ({"t":"batteria"} mandato da solo): "inutile, lo deve fare
+// semmai solo quando comunica per altro di necessario". La batteria viaggia dentro i messaggi che l'orologio manda gia' per altro.
 // Un messaggio con "batt" in coda: il piu' lungo (aggiorna, 75 caratteri) piu' "batt" (al massimo circa 110).
 #define RICHIESTA_CON_BATTERIA 256
 static volatile uint32_t acceso_ms = 0;    // millisecondi di schermo acceso dall'avvio, fino all'ultimo spegnimento
 static volatile uint32_t acceso_dal = 0;   // quando si e' acceso l'ultima volta (all'avvio e' acceso)
-static volatile uint32_t ultimo_rapporto = 0;
-static volatile bool mai_rapportato = true;
 
 // 160 (29/11/2026, era 96): ci sta "approva" con id e segreto (circa 132 caratteri).
 typedef struct { char json[160]; } richiesta_t;
@@ -237,7 +245,9 @@ static void aggiorna_bloccato(void)
         scade_s = 0;
         if (abbinato) lv_label_set_text(etichetta_messaggio, TESTO_BLOCCATO);
     }
-    if (assistente) visibile(assistente, abbinato && sbloccato);
+    if (!(abbinato && sbloccato)) in_impostazioni = false;   // bloccato: le Impostazioni si chiudono con lo schermo
+    if (assistente) visibile(assistente, abbinato && sbloccato && !in_impostazioni);
+    if (impostazioni) visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
     if (griglia) visibile(griglia, abbinato && !sbloccato);   // il gesto serve solo da bloccato (e da abbinato)
     if (pannello_voce && !(abbinato && sbloccato) && !pannello_fisso) visibile(pannello_voce, false);
 }
@@ -316,8 +326,6 @@ static const char *con_batteria(const char *json, char *fuori, size_t cap)
                      (unsigned long)secondi_acceso(), (unsigned long)(xTaskGetTickCount() / configTICK_RATE_HZ),
                      esp_app_get_description()->version);
     if (k < 0 || (size_t)k >= cap) return json;
-    ultimo_rapporto = adesso_ms();
-    mai_rapportato = false;
     return fuori;
 }
 
@@ -403,17 +411,34 @@ static const char *nome_modalita(int k)
     return k == MODALITA_SILENZIOSO ? "Silenzioso" : k == MODALITA_VOLUME ? "Volume" : "Vibrazione";
 }
 
-// Tasto della modalita' (callback di LVGL, blocco gia' preso): la successiva, salvata subito. Il segno: niente in Silenzioso,
-// una vibrazione in Vibrazione, una breve in Volume (che poi si sente).
+// Tasto della modalita' del suono, nelle Impostazioni (callback di LVGL, blocco gia' preso): la successiva, salvata subito. Il
+// segno: niente in Silenzioso, una vibrazione in Vibrazione, una breve in Volume (che poi si sente).
 static void tocco_modalita(lv_event_t *e)
 {
     (void)e;
     const int k = modalita == MODALITA_SILENZIOSO ? MODALITA_VIBRAZIONE : modalita == MODALITA_VIBRAZIONE ? MODALITA_VOLUME : MODALITA_SILENZIOSO;
     modalita = k;
     memoria_imposta_modalita(k);
-    lv_label_set_text(tasto_modalita_testo, nome_modalita(k));
+    lv_label_set_text_fmt(tasto_modalita_testo, "Suono: %s", nome_modalita(k));
     if (k == MODALITA_VIBRAZIONE) vibra(90);
     else if (k == MODALITA_VOLUME) vibra(30);
+}
+
+static const char *nome_consumo(int k)
+{
+    return k == CONSUMO_IN_ASCOLTO ? "In ascolto" : "Risparmio";
+}
+
+// Tasto della modalita' di consumo, nelle Impostazioni (callback di LVGL, blocco gia' preso): l'altra, salvata subito. Una
+// vibrazione breve in "In ascolto" (che a schermo spento chiede le richieste ogni 30 s: costa batteria), nessuna in Risparmio.
+static void tocco_consumo(lv_event_t *e)
+{
+    (void)e;
+    const int k = consumo == CONSUMO_RISPARMIO ? CONSUMO_IN_ASCOLTO : CONSUMO_RISPARMIO;
+    consumo = k;
+    memoria_imposta_consumo(k);
+    lv_label_set_text_fmt(tasto_consumo_testo, "Consumo: %s", nome_consumo(k));
+    if (k == CONSUMO_IN_ASCOLTO) vibra(60);
 }
 
 // ---- Ripeti, Pausa, Velocizza (29/11/2026) ---------------------------------------------------------------------
@@ -1157,8 +1182,74 @@ static void disegna_box_richieste(lv_obj_t *genitore)
     lv_timer_create(timer_conferma, 500, NULL);
 }
 
+// ---- schermata Impostazioni (29/11/2026) -------------------------------------------------------------------------
+// Al posto dei tasti sparsi: la schermata dell'assistente tiene solo cio' che serve a leggere e rispondere (sezioni, richieste,
+// Ripeti/Pausa/Velocizza) piu' il tasto Impostazioni; Suono (che stava in alto a sinistra), Consumo, Wifi, Aggiorna, Stato, Blocca
+// e Indietro stanno qui. Tasti larghi 370 e alti 56 px (almeno 48). Il tasto Wifi in alto a destra resta anche fuori da qui: da
+// bloccato questa schermata non c'e', e senza wifi non si puo' sbloccare (serve il PC), quindi la rete va aggiunta da bloccato.
+// Memoria: 7 tasti con la loro scritta (14 oggetti di LVGL, nella PSRAM), creati una volta e nascosti insieme al contenitore.
+#define IMP_TASTO_ALTEZZA 56
+
+// Callback di LVGL (blocco gia' preso).
+static void tocco_impostazioni(lv_event_t *e)
+{
+    (void)e;
+    vibra(30);
+    in_impostazioni = true;
+    lv_obj_scroll_to_y(impostazioni, 0, LV_ANIM_OFF);
+    aggiorna_bloccato();
+}
+
+static void tocco_impostazioni_indietro(lv_event_t *e)
+{
+    (void)e;
+    vibra(30);
+    in_impostazioni = false;
+    aggiorna_bloccato();
+}
+
+static lv_obj_t *tasto_impostazione(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb, lv_obj_t **scritta)
+{
+    lv_obj_t *b = lv_button_create(genitore);
+    lv_obj_set_size(b, 370, IMP_TASTO_ALTEZZA);
+    lv_obj_set_style_radius(b, IMP_TASTO_ALTEZZA / 2, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, testo);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0);
+    lv_obj_center(l);
+    if (scritta) *scritta = l;
+    return b;
+}
+
+static void disegna_impostazioni(lv_obj_t *schermo)
+{
+    impostazioni = lv_obj_create(schermo);
+    lv_obj_remove_style_all(impostazioni);
+    lv_obj_set_size(impostazioni, 390, 330);   // lo stesso posto della schermata dell'assistente, che si nasconde quando questa si apre
+    lv_obj_align(impostazioni, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_set_flex_flow(impostazioni, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(impostazioni, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(impostazioni, 10, 0);
+    lv_obj_set_style_pad_bottom(impostazioni, 16, 0);
+    lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(impostazioni, LV_DIR_VER);
+    tasto_impostazione(impostazioni, "Indietro", tocco_impostazioni_indietro, NULL);
+    char testo[40];
+    snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
+    tasto_impostazione(impostazioni, testo, tocco_modalita, &tasto_modalita_testo);
+    snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
+    tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
+    tasto_impostazione(impostazioni, "Wifi", tocco_wifi, NULL);
+    tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);
+    tasto_impostazione(impostazioni, "Stato", tocco_stato, NULL);
+    tasto_impostazione(impostazioni, "Blocca", tocco_blocca, NULL);
+    lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_HIDDEN);
+}
+
 // Il contenitore della schermata, creato una volta (disegna): le richieste da approvare, i tasti Ripeti, Pausa, Velocizza, le
-// sezioni, poi Stato, Blocca, Aggiorna.
+// sezioni, poi il tasto Impostazioni (29/11/2026: Stato, Blocca e Aggiorna sono passati li').
 static void disegna_assistente(lv_obj_t *schermo)
 {
     assistente = lv_obj_create(schermo);
@@ -1182,10 +1273,7 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_remove_flag(sezioni, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(sezioni, LV_OBJ_FLAG_SCROLLABLE);
     lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "Chiedo al PC...");
-    lv_label_set_text(scritta_punto(assistente, &lv_font_montserrat_16, COLORE_TENUE), "ALTRO");
-    bottone(assistente, "Stato", tocco_stato);
-    bottone(assistente, "Blocca", tocco_blocca);
-    bottone(assistente, "Aggiorna", tocco_aggiorna);
+    bottone(assistente, "Impostazioni", tocco_impostazioni);
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -1206,21 +1294,11 @@ static void disegna(void)
     lv_label_set_text(etichetta_ora, "--:--");
     lv_obj_align(etichetta_ora, LV_ALIGN_TOP_MID, 0, 32);
 
-    // Modalita' (29/11/2026, dove stava "Prova suono"): in alto a sinistra, accanto all'ora, sempre in vista. 46 px di altezza
-    // (almeno 44: un dito). Il nome per intero, non un'icona.
-    lv_obj_t *mod = lv_button_create(schermo);
-    lv_obj_set_size(mod, 124, 46);
-    lv_obj_align(mod, LV_ALIGN_TOP_LEFT, 10, 38);
-    lv_obj_set_style_radius(mod, 23, 0);
-    lv_obj_set_style_bg_color(mod, lv_color_hex(0x9A5B12), 0);
-    lv_obj_add_event_cb(mod, tocco_modalita, LV_EVENT_CLICKED, NULL);
-    tasto_modalita_testo = lv_label_create(mod);
-    lv_label_set_text(tasto_modalita_testo, nome_modalita(modalita));
-    lv_obj_set_style_text_font(tasto_modalita_testo, &lv_font_montserrat_16, 0);
-    lv_obj_center(tasto_modalita_testo);
+    // In alto a sinistra stava la modalita' del suono (29/11/2026): ora e' nelle Impostazioni (disegna_impostazioni).
 
-    // Wifi (27/11/2026): in alto a destra, specchio della modalita', sempre in vista (anche bloccato e non abbinato: fuori
-    // casa serve proprio quando non c'e' rete). Apre la schermata per aggiungere una rete (wifi_schermo.c).
+    // Wifi (27/11/2026): in alto a destra, sempre in vista (anche bloccato e non abbinato: fuori casa serve proprio quando non
+    // c'e' rete, e da bloccato le Impostazioni non ci sono). Apre la schermata per aggiungere una rete (wifi_schermo.c); lo stesso
+    // tasto sta anche nelle Impostazioni.
     lv_obj_t *wifi = lv_button_create(schermo);
     lv_obj_set_size(wifi, 124, 46);
     lv_obj_align(wifi, LV_ALIGN_TOP_RIGHT, -10, 38);
@@ -1274,6 +1352,7 @@ static void disegna(void)
 
     // Schermata dell'assistente (29/11/2026): al posto dei tre tasti, che stanno in fondo alla sua lista.
     disegna_assistente(schermo);
+    disegna_impostazioni(schermo);   // nascosta, si apre dal tasto Impostazioni (29/11/2026)
 
     // Versione in piccolo in fondo: dopo un aggiornamento via wifi si vede subito se e' arrivato.
     lv_obj_t *versione = lv_label_create(schermo);
@@ -1453,34 +1532,32 @@ static void dialogo(void *arg)
     uint32_t telemetria_dopo = 0, telemetria_attesa = TELEMETRIA_RIPROVA_MS;
     for (;;) {
         if (xQueueReceive(richieste, &r, pdMS_TO_TICKS(1000)) != pdTRUE) {
-            // Niente in coda: e' il momento della telemetria, se la voce non sta lavorando e la wifi c'e'.
-            if (!voce_occupata && rete_fase() == RETE_COLLEGATA && memoria_abbinato() && telemetria_da_mandare()
-                && (int32_t)(adesso_ms() - telemetria_dopo) >= 0) {
+            // Niente in coda: e' il momento della telemetria, se la voce non sta lavorando e la wifi c'e'. In Risparmio (29/11/2026)
+            // a schermo spento non parte da sola, nemmeno a ritentare: gli eventi aspettano nella coda (poche voci) lo schermo
+            // acceso, che c'e' quasi sempre nei 30 s dopo un giro di voce o un errore, cioe' quando nascono.
+            if (!voce_occupata && (!schermo_spento || consumo == CONSUMO_IN_ASCOLTO) && rete_fase() == RETE_COLLEGATA
+                && memoria_abbinato() && telemetria_da_mandare() && (int32_t)(adesso_ms() - telemetria_dopo) >= 0) {
                 if (telemetria_manda()) { telemetria_attesa = TELEMETRIA_RIPROVA_MS; telemetria_dopo = adesso_ms() + TELEMETRIA_PAUSA_MS; }
                 else { telemetria_dopo = adesso_ms() + telemetria_attesa; telemetria_attesa = telemetria_attesa >= TELEMETRIA_RIPROVA_MAX_MS / 2 ? TELEMETRIA_RIPROVA_MAX_MS : telemetria_attesa * 2; }
             }
             continue;
         }
+        // Il rapporto della batteria da solo ogni 10 minuti ({"t":"batteria"}) non c'e' piu' (29/11/2026): la batteria viaggia
+        // dentro ogni messaggio che parte per altro (con_batteria).
         const char *json = con_batteria(r.json, con, sizeof con);
-        if (strcmp(r.json, "{\"t\":\"batteria\"}") == 0) {
-            // Rapporto della batteria: una sola chiamata, senza ritirare la risposta (come i pezzi intermedi della voce).
-            // Nessun messaggio a schermo e nessuna vibrazione, nemmeno se non parte: non deve mai disturbare.
-            ponte_manda(json, strlen(json), false, risposta, PUNTO_CAP);
-        } else {
-            // La wifi non c'e' ancora (appena acceso, o caduta): lo scambio la aspetta fino a un minuto (rete.c), e intanto
-            // si dice. L'esito dello scambio, o il suo errore, prende poi il posto di questa riga.
-            // Le richieste che l'orologio fa da solo (il punto e il suo "visto") non scrivono ne' vibrano: ogni 30 s, senza rete,
-            // sarebbero un errore che nessuno ha chiesto.
-            const bool di_fondo = strstr(r.json, "\"punto\"") || strstr(r.json, "\"punto_visto\"") || strstr(r.json, "\"richieste\"")
-                                  || strstr(r.json, "\"approvatore\"");
-            if (rete_fase() == RETE_IN_COLLEGAMENTO && !di_fondo) messaggio("Wifi in collegamento");
-            ponte_esito_t e = ponte_scambia(json, risposta, PUNTO_CAP);
-            if (e == PONTE_OK) {
-                aggiorna_conferma();   // il PC ha risposto: il programma nuovo funziona e resta
-                gestisci_risposta(r.json, risposta);
-            }
-            else if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
+        // La wifi non c'e' ancora (appena acceso, o caduta): lo scambio la aspetta fino a un minuto (rete.c), e intanto
+        // si dice. L'esito dello scambio, o il suo errore, prende poi il posto di questa riga.
+        // Le richieste che l'orologio fa da solo (il punto e il suo "visto", le richieste di approvazione) non scrivono ne'
+        // vibrano: ogni 30 s, senza rete, sarebbero un errore che nessuno ha chiesto.
+        const bool di_fondo = strstr(r.json, "\"punto\"") || strstr(r.json, "\"punto_visto\"") || strstr(r.json, "\"richieste\"")
+                              || strstr(r.json, "\"approvatore\"");
+        if (rete_fase() == RETE_IN_COLLEGAMENTO && !di_fondo) messaggio("Wifi in collegamento");
+        ponte_esito_t e = ponte_scambia(json, risposta, PUNTO_CAP);
+        if (e == PONTE_OK) {
+            aggiorna_conferma();   // il PC ha risposto: il programma nuovo funziona e resta
+            gestisci_risposta(r.json, risposta);
         }
+        else if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
         memset(&r, 0, sizeof r);
         memset(con, 0, sizeof con);
         memset(risposta, 0, PUNTO_CAP);
@@ -2343,14 +2420,6 @@ static void ritocco(void *arg)
                 cura_batteria(p, c);
             }
         }
-        // Rapporto della batteria quando per BATTERIA_RAPPORTO_MS non e' partito niente (ogni messaggio porta gia' "batt"):
-        // solo abbinato, col wifi collegato e con la batteria gia' letta. Il primo parte appena c'e' tutto: segna l'avvio.
-        if (batt_percento >= 0 && memoria_abbinato() && rete_fase() == RETE_COLLEGATA
-            && (mai_rapportato || adesso_ms() - ultimo_rapporto >= BATTERIA_RAPPORTO_MS)) {
-            ultimo_rapporto = adesso_ms();   // anche se la coda e' piena: si riprova al prossimo intervallo
-            mai_rapportato = false;
-            spedisci("{\"t\":\"batteria\"}");
-        }
         // A schermo spento la riga di stato non si tocca: la aggiorna accendi_bloccato al risveglio (passo 2).
         if (!schermo_spento) cambiato_dal_cavo();
         // Schermata dell'assistente (29/11/2026): il punto quando serve (punto_da_chiedere) e ogni PUNTO_OGNI_MS a schermo acceso,
@@ -2386,6 +2455,7 @@ void app_main(void)
     memoria_avvia();
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
     velocita = memoria_velocita();
+    consumo = memoria_consumo();
     // Le due copie del punto dell'assistente (circa 13 KB l'una), nella PSRAM. Senza, la schermata resta su "Chiedo al PC...".
     punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     punto_nuovo = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

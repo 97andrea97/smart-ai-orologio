@@ -196,6 +196,25 @@ void memoria_imposta_modalita(int m)
     nvs_close(h);
 }
 
+// Modalita' di consumo (29/11/2026): 0 Risparmio, 1 In ascolto (CONSUMO_* in memoria.h). Una chiave u8 nello stesso spazio; di
+// partenza Risparmio. Un valore fuori elenco vale come non salvato.
+int memoria_consumo(void)
+{
+    nvs_handle_t h;
+    uint8_t m = CONSUMO_RISPARMIO;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "consumo", &m); nvs_close(h); }
+    return m <= CONSUMO_IN_ASCOLTO ? (int)m : CONSUMO_RISPARMIO;
+}
+
+void memoria_imposta_consumo(int m)
+{
+    nvs_handle_t h;
+    if (m < CONSUMO_RISPARMIO || m > CONSUMO_IN_ASCOLTO || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "consumo", (uint8_t)m);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 // Velocita' della voce letta (29/11/2026, tasto Velocizza): indice 0..VELOCITA_N-1 (1, 1,25, 1,5, 2), di partenza 0.
 int memoria_velocita(void)
 {

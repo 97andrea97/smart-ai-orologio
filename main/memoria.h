@@ -46,6 +46,13 @@ void memoria_imposta_ultima_rete(const char *ssid);
 #define MODALITA_VOLUME     2
 int memoria_modalita(void);            // MODALITA_VIBRAZIONE se non salvata
 void memoria_imposta_modalita(int m);
+// Modalita' di consumo (29/11/2026, Impostazioni): Risparmio = a schermo spento l'orologio non chiama mai il PC da solo (solo
+// quando serve: la voce, la risposta che aspetta, un aggiornamento); In ascolto = a schermo spento chiede le richieste di
+// approvazione ogni 30 s. Di partenza Risparmio (prudente per la batteria).
+#define CONSUMO_RISPARMIO  0
+#define CONSUMO_IN_ASCOLTO 1
+int memoria_consumo(void);             // CONSUMO_RISPARMIO se non salvata
+void memoria_imposta_consumo(int m);
 // Velocita' della voce letta (29/11/2026, tasto Velocizza): un indice in 1, 1,25, 1,5, 2 (main.c VELOCITA_PC). L'accelera il PC
 // (voce_audio con "v"), senza alzare il tono.
 #define VELOCITA_N 4
