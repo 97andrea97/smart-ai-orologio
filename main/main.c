@@ -1206,8 +1206,8 @@ static void disegna_box_richieste(lv_obj_t *genitore)
 
 // ---- schermata Impostazioni (29/11/2026) -------------------------------------------------------------------------
 // Al posto dei tasti sparsi: la schermata dell'assistente tiene solo cio' che serve a leggere e rispondere (sezioni, richieste,
-// Ripeti/Pausa/Velocizza) piu' il tasto Impostazioni; Suono (che stava in alto a sinistra), Consumo, Wifi, Aggiorna, Stato, Blocca
-// e Indietro stanno qui. Tasti larghi 370 e alti 56 px (almeno 48). Il tasto Wifi in alto a destra resta anche fuori da qui: da
+// Ripeti/Pausa/Velocizza) piu' il tasto Impostazioni; Indietro, Suono (che stava in alto a sinistra), Consumo, Aggiorna, Wifi, Stato
+// e Blocca stanno qui. Tasti larghi 370 e alti 56 px (almeno 48). Il tasto Wifi in alto a destra resta anche fuori da qui: da
 // bloccato questa schermata non c'e', e senza wifi non si puo' sbloccare (serve il PC), quindi la rete va aggiunta da bloccato.
 // Memoria: 7 tasti con la loro scritta (14 oggetti di LVGL, nella PSRAM), creati una volta e nascosti insieme al contenitore.
 #define IMP_TASTO_ALTEZZA 56
@@ -1263,15 +1263,15 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     tasto_impostazione(impostazioni, testo, tocco_modalita, &tasto_modalita_testo);
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
+    tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);   // quarto: si vede senza scorrere (le righe in vista sono cinque)
     tasto_impostazione(impostazioni, "Wifi", tocco_wifi, NULL);
-    tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);
     tasto_impostazione(impostazioni, "Stato", tocco_stato, NULL);
     tasto_impostazione(impostazioni, "Blocca", tocco_blocca, NULL);
     lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_HIDDEN);
 }
 
 // Il contenitore della schermata, creato una volta (disegna): le richieste da approvare, i tasti Ripeti, Pausa, Velocizza, le
-// sezioni, poi il tasto Impostazioni (29/11/2026: Stato, Blocca e Aggiorna sono passati li').
+// Ripeti/Pausa/Velocizza e il tasto Impostazioni (29/11/2026: Stato, Blocca e Aggiorna sono passati li'), poi le sezioni.
 static void disegna_assistente(lv_obj_t *schermo)
 {
     assistente = lv_obj_create(schermo);
@@ -1286,6 +1286,9 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
     disegna_box_richieste(assistente);          // le approvazioni in cima (29/11/2026)
     crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio (29/11/2026)
+    // Il tasto Impostazioni subito sotto Ripeti, Pausa, Velocizza e non in fondo alla lista: con le quattro sezioni piene la lista
+    // e' lunga e da in fondo, per arrivare ad Aggiorna, c'era da scorrere (difetto riferito il 29/11/2026).
+    tasto_impostazione(assistente, "Impostazioni", tocco_impostazioni, NULL);
     sezioni = lv_obj_create(assistente);
     lv_obj_remove_style_all(sezioni);
     lv_obj_set_size(sezioni, LV_PCT(100), LV_SIZE_CONTENT);
@@ -1295,7 +1298,6 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_remove_flag(sezioni, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(sezioni, LV_OBJ_FLAG_SCROLLABLE);
     lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "Chiedo al PC...");
-    bottone(assistente, "Impostazioni", tocco_impostazioni);
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_HIDDEN);
 }
 
