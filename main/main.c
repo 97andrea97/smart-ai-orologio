@@ -9,9 +9,12 @@
 // Nessun segreto nel codice: wifi, indirizzo del ponte, gettone e chiave delle buste li scrive la
 // pagina Orologio dell'app attraverso il cavo, e restano nella memoria dell'orologio (memoria.c).
 // Il PIN non resta nell'orologio: va al PC dentro una busta cifrata, il PC lo confronta con l'impronta.
-// Sblocco con la frase (28/11/2026, al posto del gesto e dello sblocco di un'ora): da bloccato BOOT registra come sempre e il
+// Sblocco con la frase (28/11/2026, al posto dello sblocco di un'ora): da bloccato BOOT registra come sempre e il
 // PC sblocca fino a mezzanotte se il messaggio comincia con la frase di sblocco (PROTOCOLLO.md del PC, "sblocco"). La frase
 // la conosce solo il PC: qui non c'e' e lo schermo non la mostra mai.
+// Sblocco col gesto (29/11/2026, tornato accanto alla frase: "entrambe le opzioni di primo sblocco, con audio o con gesto"):
+// una griglia 3x3 sullo schermo di blocco, il gesto va al PC nel messaggio "sblocca" e vale fino a mezzanotte come la frase.
+// La griglia e' solo uno schermo: BOOT ascolta subito come prima (compito `orecchio`) e la voce non ne sa niente.
 //
 // Base: esempio 02_lvgl_demo_v9 e componente VibrationTest del firmware di fabbrica, dal repository
 // ufficiale github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.06 (Apache 2.0).
@@ -83,10 +86,32 @@ static lv_obj_t *assistente = NULL;   // il contenitore della schermata (lo most
 // Sblocco (28/11/2026): niente piu' griglia del gesto. `sbloccato` governa solo lo schermo (tasti Stato, Blocca, Aggiorna e
 // il pannello delle risposte): chi decide e' il PC, che rifiuta "stato" e "aggiorna" da bloccato e accetta la voce sempre.
 // Lo scrivono il dialogo, la voce e il compito di LVGL: volatile. `scade_s`: la mezzanotte detta dal PC (secondi), 0 = non detta.
-// Lo schermo di blocco non suggerisce il meccanismo (29/11/2026): dice solo come si parla.
-#define TESTO_BLOCCATO "Tieni premuto BOOT e parla"
+// Lo schermo di blocco dice le due strade (29/11/2026) e mai la frase: il gesto da disegnare sulla griglia, oppure BOOT tenuto
+// premuto e la frase detta a voce.
+#define TESTO_BLOCCATO "Disegna il gesto, oppure tieni\npremuto BOOT e di' la frase"
 static volatile bool sbloccato = false;
 static volatile int64_t scade_s = 0;
+// Gesto di sblocco (25/11/2026 la prima volta, tolto il 28/11, riportato il 29/11/2026): 9 punti in una griglia 3x3, come lo
+// sblocco a sequenza di Android. Il gesto e' la sequenza dei punti toccati (1-9 per righe, dall'alto a sinistra): un punto puo'
+// tornare, ma non due volte di fila; da GESTO_MIN a GESTO_MAX punti (regola del PC, pc\gesto.mjs). Va al PC nel campo "pin" di
+// "sblocca" e il PC lo confronta con l'impronta. Misure in pixel, assolute: dipendono dallo schermo da 410x502 e dal posto
+// sotto la fascia di stato (la griglia sta dove stanno la schermata dell'assistente e il pannello della voce: 330 px di altezza,
+// 24 px dal fondo, un lato di 3 passi). GESTO_RAGGIO largo apposta (quasi mezzo passo), perche' sia sensibile.
+// Memoria: 11 oggetti di LVGL (nella PSRAM, malloc di LVGL con CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0) e circa 300 byte di
+// variabili qui sotto (memoria interna, statiche): niente di piu' si prende a runtime.
+#define GESTO_PASSO  110
+#define GESTO_LATO   (3 * GESTO_PASSO)
+#define GESTO_RAGGIO 50
+#define GESTO_PUNTO  40   // il diametro del punto disegnato
+#define GESTO_MIN    4
+#define GESTO_MAX    16
+#define COLORE_PUNTO  0x3A4048
+#define COLORE_ACCESO 0x7AA9A1
+static lv_obj_t *griglia = NULL, *punti[9], *traccia = NULL;
+static lv_point_precise_t tratti[GESTO_MAX];
+static char gesto[GESTO_MAX + 1];
+static int n_gesto = 0;
+static int ultimo_x = -1, ultimo_y = -1;   // posizione precedente del dito, per i movimenti veloci
 // Batteria: letta ogni LETTURA_BATTERIA_OGNI giri della riga di stato (un giro = 2 s, quindi ogni 30 s): assoluta, la
 // percentuale cambia lentamente e ogni lettura e' una chiamata sul bus I2C. -1 = non letta.
 #define LETTURA_BATTERIA_OGNI 15
@@ -208,6 +233,7 @@ static void aggiorna_bloccato(void)
         if (abbinato) lv_label_set_text(etichetta_messaggio, TESTO_BLOCCATO);
     }
     if (assistente) visibile(assistente, abbinato && sbloccato);
+    if (griglia) visibile(griglia, abbinato && !sbloccato);   // il gesto serve solo da bloccato (e da abbinato)
     if (pannello_voce && !(abbinato && sbloccato) && !pannello_fisso) visibile(pannello_voce, false);
 }
 
@@ -522,6 +548,68 @@ static bool spedisci(const char *json)
     const bool ok = xQueueSend(richieste, &r, 0) == pdTRUE;
     memset(r.json, 0, sizeof r.json);
     return ok;
+}
+
+static void azzera_gesto(void)
+{
+    n_gesto = 0;
+    ultimo_x = ultimo_y = -1;
+    memset(gesto, 0, sizeof gesto);
+    lv_line_set_points(traccia, tratti, 0);
+    for (int i = 0; i < 9; i++) lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_PUNTO), 0);
+}
+
+// Callback di LVGL sulla griglia (blocco gia' preso): il dito accende i punti che attraversa; al rilascio, se i punti sono
+// abbastanza, il gesto parte per il PC e il disegno si cancella subito (chi guarda non lo vede restare). Un gesto troppo corto
+// non parte e dice solo "Errore, ripetere" (niente spiegazioni sulla regola, come per ogni rifiuto: 29/11/2026).
+static void gesto_evento(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) azzera_gesto();
+    if (c == LV_EVENT_PRESSED || c == LV_EVENT_PRESSING) {
+        lv_indev_t *in = lv_indev_active();
+        if (!in) return;
+        lv_point_t p;
+        lv_area_t a;
+        lv_indev_get_point(in, &p);
+        lv_obj_get_coords(griglia, &a);
+        int x = p.x - a.x1, y = p.y - a.y1;
+        // Si controlla tutto il tratto dalla posizione precedente a questa, a passi di 8 px: con un movimento veloce (le
+        // diagonali) il dito puo' saltare un punto fra due letture del touch. Stessa logica del pad dell'app.
+        int x0 = ultimo_x < 0 ? x : ultimo_x, y0 = ultimo_y < 0 ? y : ultimo_y;
+        int dist = abs(x - x0) > abs(y - y0) ? abs(x - x0) : abs(y - y0);
+        int passi = dist / 8 + 1;
+        for (int s = 1; s <= passi && n_gesto < GESTO_MAX; s++) {
+            int sx = x0 + (x - x0) * s / passi, sy = y0 + (y - y0) * s / passi;
+            for (int i = 0; i < 9; i++) {
+                int cx = GESTO_PASSO / 2 + (i % 3) * GESTO_PASSO, cy = GESTO_PASSO / 2 + (i / 3) * GESTO_PASSO;
+                int dx = sx - cx, dy = sy - cy;
+                if (dx * dx + dy * dy > GESTO_RAGGIO * GESTO_RAGGIO) continue;
+                if (n_gesto > 0 && gesto[n_gesto - 1] == '1' + i) break;   // ancora sullo stesso punto
+                gesto[n_gesto] = (char)('1' + i);
+                tratti[n_gesto].x = cx;
+                tratti[n_gesto].y = cy;
+                n_gesto++;
+                lv_line_set_points(traccia, tratti, n_gesto);
+                lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_ACCESO), 0);
+                vibra(15);
+                break;
+            }
+        }
+        ultimo_x = x;
+        ultimo_y = y;
+    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        if (n_gesto >= GESTO_MIN) {
+            char json[80];
+            snprintf(json, sizeof json, "{\"t\":\"sblocca\",\"pin\":\"%s\"}", gesto);
+            lv_label_set_text(etichetta_messaggio, "Controllo...");
+            if (!spedisci(json)) lv_label_set_text(etichetta_messaggio, "Errore, ripetere");
+            memset(json, 0, sizeof json);
+        } else if (n_gesto > 0) {
+            lv_label_set_text(etichetta_messaggio, "Errore, ripetere");
+        }
+        azzera_gesto();
+    }
 }
 
 static void tocco_stato(lv_event_t *e) { (void)e; vibra(30); lv_label_set_text(etichetta_messaggio, "Chiedo al PC..."); spedisci("{\"t\":\"stato\"}"); }
@@ -1150,6 +1238,37 @@ static void disegna(void)
     lv_obj_set_style_text_font(etichetta_messaggio, &lv_font_montserrat_18, 0);
     lv_label_set_text(etichetta_messaggio, TESTO_BLOCCATO);
     lv_obj_align(etichetta_messaggio, LV_ALIGN_TOP_MID, 0, 96);
+
+    // Griglia del gesto (29/11/2026): da bloccato e abbinato, nello stesso posto della schermata dell'assistente e del pannello
+    // della voce. Creata una volta e poi mostrata o nascosta (aggiorna_bloccato). Il dito resta della griglia: niente
+    // scorrimento passato allo schermo (rubava i movimenti in diagonale, 25/11/2026) e niente "pressione persa" se esce un
+    // attimo dal bordo.
+    griglia = lv_obj_create(schermo);
+    lv_obj_remove_style_all(griglia);
+    lv_obj_set_size(griglia, GESTO_LATO, GESTO_LATO);
+    lv_obj_align(griglia, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_add_flag(griglia, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(griglia, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(griglia, LV_OBJ_FLAG_SCROLL_CHAIN | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(griglia, LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_event_cb(griglia, gesto_evento, LV_EVENT_ALL, NULL);
+    traccia = lv_line_create(griglia);
+    lv_obj_set_size(traccia, GESTO_LATO, GESTO_LATO);
+    lv_obj_set_pos(traccia, 0, 0);
+    lv_obj_set_style_line_width(traccia, 10, 0);
+    lv_obj_set_style_line_color(traccia, lv_color_hex(COLORE_ACCESO), 0);
+    lv_obj_set_style_line_rounded(traccia, true, 0);
+    lv_obj_remove_flag(traccia, LV_OBJ_FLAG_CLICKABLE);
+    for (int i = 0; i < 9; i++) {
+        punti[i] = lv_obj_create(griglia);
+        lv_obj_remove_style_all(punti[i]);
+        lv_obj_set_size(punti[i], GESTO_PUNTO, GESTO_PUNTO);
+        lv_obj_set_style_radius(punti[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(punti[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_PUNTO), 0);
+        lv_obj_remove_flag(punti[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(punti[i], GESTO_PASSO / 2 + (i % 3) * GESTO_PASSO - GESTO_PUNTO / 2, GESTO_PASSO / 2 + (i / 3) * GESTO_PASSO - GESTO_PUNTO / 2);
+    }
 
     // Schermata dell'assistente (29/11/2026): al posto dei tre tasti, che stanno in fondo alla sua lista.
     disegna_assistente(schermo);
