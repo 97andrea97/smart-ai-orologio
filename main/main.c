@@ -95,8 +95,9 @@ static size_t schermo_base = 0;             // lunghezza del testo della rispost
 // si riaccende, dopo la risposta a un messaggio. Lo alzano piu' compiti: volatile.
 static volatile bool punto_da_chiedere = false;
 static lv_obj_t *assistente = NULL;   // il contenitore della schermata (lo mostra aggiorna_bloccato)
-// Sblocco (28/11/2026): niente piu' griglia del gesto. `sbloccato` governa solo lo schermo (tasti Stato, Blocca, Aggiorna e
-// il pannello delle risposte): chi decide e' il PC, che rifiuta "stato" e "aggiorna" da bloccato e accetta la voce sempre.
+// Sblocco (28/11/2026, col gesto accanto alla frase dal 29/11): `sbloccato` governa solo lo schermo (griglia del gesto da
+// bloccato; da sbloccato la schermata dell'assistente, le Impostazioni e il pannello delle risposte): chi decide e' il PC, che
+// rifiuta "stato" e "aggiorna" da bloccato e accetta la voce sempre.
 // Lo scrivono il dialogo, la voce e il compito di LVGL: volatile. `scade_s`: la mezzanotte detta dal PC (secondi), 0 = non detta.
 // Lo schermo di blocco dice le due strade (29/11/2026) e mai la frase: il gesto da disegnare sulla griglia, oppure BOOT tenuto
 // premuto e la frase detta a voce.
@@ -902,13 +903,13 @@ static void punto_ricevi(const cJSON *r)
 }
 
 // Visto (dal compito `ritocco`, ogni 2 s): il punto e' rimasto PUNTO_VISTO_MS sullo schermo acceso, col pannello della voce e
-// la schermata Wifi chiusi. Una volta per punto.
+// la schermata Wifi e le Impostazioni chiusi. Una volta per punto.
 static void punto_visto_controlla(uint32_t t)
 {
     if (!punto) return;
     char id[33];
     bsp_display_lock(0);
-    const bool in_vista = sbloccato && !schermo_spento && !punto_mai && punto->id[0]
+    const bool in_vista = sbloccato && !schermo_spento && !in_impostazioni && !punto_mai && punto->id[0]
                           && lv_obj_has_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN) && !wifi_schermo_aperto();
     snprintf(id, sizeof id, "%s", punto->id);
     bsp_display_unlock();
