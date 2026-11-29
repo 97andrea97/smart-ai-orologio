@@ -84,6 +84,9 @@ static lv_obj_t *tasto_consumo_testo = NULL;
 // alla schermata dell'assistente e si chiude da sola quando l'orologio si blocca.
 static lv_obj_t *impostazioni = NULL;
 static volatile bool in_impostazioni = false;
+// Il tasto che apre le Impostazioni (29/11/2026): in alto a sinistra, piccolo, con l'icona della rotella
+// (LV_SYMBOL_SETTINGS dei caratteri Montserrat di LVGL) al posto della scritta in mezzo alla lista. Solo da sbloccato.
+static lv_obj_t *tasto_ingranaggio = NULL;
 // Ripeti, Pausa, Velocizza (29/11/2026): sempre sotto il messaggio, nella schermata dell'assistente e nel pannello della risposta.
 // `leggendo`: una lettura e' in corso (scarico o suono), lo scrive `parla`; `pausa_dal`: da quando e' in pausa (0 = no);
 // `velocita`: indice in VELOCITA_PC, salvato in NVS, vale dalla prossima lettura.
@@ -249,6 +252,7 @@ static void aggiorna_bloccato(void)
     if (!(abbinato && sbloccato)) in_impostazioni = false;   // bloccato: le Impostazioni si chiudono con lo schermo
     if (assistente) visibile(assistente, abbinato && sbloccato && !in_impostazioni);
     if (impostazioni) visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
+    if (tasto_ingranaggio) visibile(tasto_ingranaggio, abbinato && sbloccato && !in_impostazioni);   // dentro c'e' Indietro
     if (griglia) visibile(griglia, abbinato && !sbloccato);   // il gesto serve solo da bloccato (e da abbinato)
     if (pannello_voce && !(abbinato && sbloccato)) visibile(pannello_voce, false);
 }
@@ -1283,9 +1287,7 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
     disegna_box_richieste(assistente);          // le approvazioni in cima (29/11/2026)
     crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio (29/11/2026)
-    // Il tasto Impostazioni subito sotto Ripeti, Pausa, Velocizza e non in fondo alla lista: con le quattro sezioni piene la lista
-    // e' lunga e da in fondo, per arrivare ad Aggiorna, c'era da scorrere (difetto riferito il 29/11/2026).
-    tasto_impostazione(assistente, "Impostazioni", tocco_impostazioni, NULL);
+    // Il tasto Impostazioni non sta piu' nella lista: e' la rotella in alto a sinistra (tasto_ingranaggio, 29/11/2026).
     sezioni = lv_obj_create(assistente);
     lv_obj_remove_style_all(sezioni);
     lv_obj_set_size(sezioni, LV_PCT(100), LV_SIZE_CONTENT);
@@ -1315,7 +1317,19 @@ static void disegna(void)
     lv_label_set_text(etichetta_ora, "--:--");
     lv_obj_align(etichetta_ora, LV_ALIGN_TOP_MID, 0, 32);
 
-    // In alto a sinistra stava la modalita' del suono (29/11/2026): ora e' nelle Impostazioni (disegna_impostazioni).
+    // In alto a sinistra: la rotella delle Impostazioni (29/11/2026), alta come il tasto Wifi a destra e stretta (solo
+    // l'icona). Nascosta finche' l'orologio non e' sbloccato (aggiorna_bloccato).
+    tasto_ingranaggio = lv_button_create(schermo);
+    lv_obj_set_size(tasto_ingranaggio, 56, 46);
+    lv_obj_align(tasto_ingranaggio, LV_ALIGN_TOP_LEFT, 10, 38);
+    lv_obj_set_style_radius(tasto_ingranaggio, 23, 0);
+    lv_obj_set_style_bg_color(tasto_ingranaggio, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_add_event_cb(tasto_ingranaggio, tocco_impostazioni, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *ingranaggio = lv_label_create(tasto_ingranaggio);
+    lv_label_set_text(ingranaggio, LV_SYMBOL_SETTINGS);
+    lv_obj_set_style_text_font(ingranaggio, &lv_font_montserrat_24, 0);
+    lv_obj_center(ingranaggio);
+    lv_obj_add_flag(tasto_ingranaggio, LV_OBJ_FLAG_HIDDEN);
 
     // Wifi (27/11/2026): in alto a destra, sempre in vista (anche bloccato e non abbinato: fuori casa serve proprio quando non
     // c'e' rete, e da bloccato le Impostazioni non ci sono). Apre la schermata per aggiungere una rete (wifi_schermo.c); lo stesso
