@@ -350,6 +350,23 @@ static void mostra_voce(const char *testo, bool sveglia)
     bsp_display_unlock();
 }
 
+// Lo sblocco e' riuscito (con la frase, con il gesto o perche' il PC dice che e' gia' sbloccato): da qui lo schermo e' quello
+// dell'assistente (con Aggiorna in fondo alla lista). 29/11/2026, difetto riferito: dopo uno sblocco con la frase giusta il tasto
+// Aggiorna non compariva subito. Causa: dopo un rifiuto `pannello_fisso` teneva su il pannello della risposta, e nessuno lo
+// toglieva allo sblocco riuscito (solo Chiudi); la schermata dell'assistente poi si mostrava solo al giro di `ritocco`, fino a 2 s
+// dopo. Qui si fanno insieme, a ogni sblocco riuscito: `pannello_fisso` torna falso, il pannello di un rifiuto di prima si chiude e
+// la schermata dell'assistente si mostra subito. Va chiamata da un compito (dialogo, voce), mai da una callback di LVGL.
+static void sblocco_riuscito(void)
+{
+    sbloccato = true;
+    pannello_fisso = false;
+    punto_da_chiedere = true;
+    bsp_display_lock(0);
+    if (pannello_voce) visibile(pannello_voce, false);   // la risposta all'audio dello sblocco, se ce n'e' una, lo riapre poi
+    aggiorna_bloccato();
+    bsp_display_unlock();
+}
+
 static volatile bool ferma_ascolto = false;   // la risposta letta (piu' sotto, "risposta a voce"): Chiudi la ferma
 static void tocco_chiudi_voce(lv_event_t *e) { (void)e; ferma_ascolto = true; pannello_fisso = false; visibile(pannello_voce, false); }   // callback di LVGL: blocco gia' preso
 
@@ -1271,13 +1288,21 @@ static void gestisci_risposta(const char *inviato, const char *testo)
         return;
     }
 
-    if (strstr(inviato, "\"aggiorna\"")) {
+    if (strstr(inviato, "\"sblocca\"")) {
+        // Il gesto (29/11/2026, accanto alla frase): come lo sblocco con la frase vale fino a `scade` (letta qui sopra), e la
+        // schermata dell'assistente si mostra subito. Un gesto sbagliato dice solo "Errore, ripetere" (niente tentativi rimasti,
+        // niente spiegazioni: scelta del 29/11/2026); tre errori di fila, fra gesti e frasi, scollegano l'orologio.
+        if (ok) { sblocco_riuscito(); messaggio("Sbloccato"); vibra_due(); }
+        else if (strcmp(motivo, "pin_errato") == 0) { errore_msg("sblocca", "Errore, ripetere"); vibra(250); }
+        else if (strcmp(motivo, "scollegato") == 0) { errore_msg("sblocca", "Orologio scollegato: va riabbinato col cavo"); vibra(250); }
+        else { snprintf(riga, sizeof riga, "Il PC dice: %.60s", motivo); errore_msg("sblocca", riga); vibra(250); }
+    } else if (strstr(inviato, "\"aggiorna\"")) {
         aggiorna_da(r, ok, motivo);
     } else if (strstr(inviato, "\"blocca\"")) {
         sbloccato = false; scade_s = 0; messaggio("Bloccato"); vibra(60);
     } else {
         // Dopo un riavvio l'orologio si crede bloccato: "stato" (all'avvio e col tasto) gli dice com'e' davvero sul PC.
-        if (ok) { sbloccato = true; punto_da_chiedere = true; messaggio("PC raggiungibile, orologio sbloccato"); vibra(60); }
+        if (ok) { sblocco_riuscito(); messaggio("PC raggiungibile, orologio sbloccato"); vibra(60); }
         else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); vibra(60); }
         else { snprintf(riga, sizeof riga, "Il PC dice: %s", motivo); errore_msg("stato", riga); }
     }
@@ -1287,7 +1312,7 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 // Dove e' nato un errore del dialogo, per la telemetria: la parola dice a che richiesta appartiene.
 static const char *origine_di(const char *json)
 {
-    return strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto"
+    return strstr(json, "\"sblocca\"") ? "sblocca" : strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto"
          : strstr(json, "\"approva") || strstr(json, "\"nega\"") || strstr(json, "\"richieste\"") ? "approva" : "stato";
 }
 
@@ -1721,11 +1746,14 @@ static bool chiedi_stato_voce(char *risposta)
     }
     // Una risposta del PC a un messaggio vuol dire che il PC lo ha accettato da sbloccato (da bloccato risponde solo con "no"):
     // vale anche dopo un riavvio dell'orologio, quando lo schermo si crede bloccato e il PC no.
-    if (strcmp(sblocco, "ok") == 0) leggi_scade(r);
-    if (!sbloccato && (strcmp(sblocco, "ok") == 0 || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "fine")))) {
-        sbloccato = true;
-        punto_da_chiedere = true;
-        if (strcmp(sblocco, "ok") == 0) vibra_due();
+    const bool sbloccato_da_frase = strcmp(sblocco, "ok") == 0;
+    if (sbloccato_da_frase) leggi_scade(r);
+    if (!sbloccato && (sbloccato_da_frase || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "fine")))) {
+        // Appena lo sblocco riesce lo schermo e' quello dell'assistente (sblocco_riuscito: pannello di un rifiuto chiuso,
+        // pannello_fisso falso); la fascia non dice piu' come sbloccare. Il lavoro, se c'e', prosegue come un messaggio normale.
+        sblocco_riuscito();
+        stato_voce("", false);
+        if (sbloccato_da_frase) vibra_due();
     }
     cJSON *t = cJSON_GetObjectItemCaseSensitive(r, "testo");
     cJSON *ri = cJSON_GetObjectItemCaseSensitive(r, "risposta");
@@ -1742,6 +1770,18 @@ static bool chiedi_stato_voce(char *risposta)
         stato_voce(nota, false);
         cJSON_Delete(r);
         return true;
+    }
+    // Il messaggio era la sola frase di sblocco (il PC lo chiude con sblocco ok, senza testo ne' risposta): non c'e' niente da
+    // leggere, quindi niente pannello. Si vede subito la schermata dell'assistente (sblocco_riuscito l'ha gia' mostrata) e la
+    // fascia dice com'e' andata. Un messaggio con del lavoro dopo la frase ha invece il suo testo e la sua risposta, e il pannello
+    // si apre come per ogni risposta.
+    if (fine && sbloccato_da_frase && !con_risposta && !cJSON_IsString(t)) {
+        if (voce_dal) ms_attesa = adesso_ms() - voce_dal;
+        stato_voce(nota[0] ? nota : "Sbloccato", false);
+        tempi_telemetria(TELEMETRIA_SENZA_RISPOSTA);
+        punto_da_chiedere = true;
+        cJSON_Delete(r);
+        return false;
     }
     // File lasciati nello Scambio con la risposta: qui solo quanti sono, si aprono dal telefono.
     cJSON *f = cJSON_GetObjectItemCaseSensitive(r, "file");
