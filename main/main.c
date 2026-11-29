@@ -63,8 +63,8 @@ static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NU
 // La fascia di stato: due righe del carattere da 18 px, e un testo piu' lungo si accorcia con "..." (il testo intero va al PC, telemetria.c).
 #define FASCIA_ALTEZZA 44
 #define FASCIA_MAX_CAR 72
-// Da bloccato il pannello si richiude da solo (aggiorna_bloccato): con pannello_fisso resta fino a Chiudi (un rifiuto del PC).
-static volatile bool pannello_fisso = false;
+// Da bloccato il pannello della risposta si richiude da solo (aggiorna_bloccato). Un rifiuto dello sblocco non lo usa piu'
+// (29/11/2026): va nella fascia di stato, cosi' la griglia del gesto resta subito usabile (era pannello_fisso, tolto).
 // Modalita' del suono (29/11/2026, al posto di "Prova suono"; dal 29/11 sera nella schermata Impostazioni, non piu' in alto a
 // sinistra): passa a giro Silenzioso -> Vibrazione -> Volume, salvata in NVS (memoria.c). Decide come avvisa una risposta:
 // Volume la legge da sola, le altre mostrano "Ascolta" (che chiede la lettura a `parla`, ascolta_richiesta). La scrive il compito
@@ -250,7 +250,7 @@ static void aggiorna_bloccato(void)
     if (assistente) visibile(assistente, abbinato && sbloccato && !in_impostazioni);
     if (impostazioni) visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
     if (griglia) visibile(griglia, abbinato && !sbloccato);   // il gesto serve solo da bloccato (e da abbinato)
-    if (pannello_voce && !(abbinato && sbloccato) && !pannello_fisso) visibile(pannello_voce, false);
+    if (pannello_voce && !(abbinato && sbloccato)) visibile(pannello_voce, false);
 }
 
 // Schermo spento davvero (passo 2 del piano batteria, 25/11/2026; riportato sul codice del 29/11/2026). Prima lo spegnimento
@@ -388,24 +388,21 @@ static void mostra_voce(const char *testo, bool sveglia)
 }
 
 // Lo sblocco e' riuscito (con la frase, con il gesto o perche' il PC dice che e' gia' sbloccato): da qui lo schermo e' quello
-// dell'assistente (con Aggiorna in fondo alla lista). 29/11/2026, difetto riferito: dopo uno sblocco con la frase giusta il tasto
-// Aggiorna non compariva subito. Causa: dopo un rifiuto `pannello_fisso` teneva su il pannello della risposta, e nessuno lo
-// toglieva allo sblocco riuscito (solo Chiudi); la schermata dell'assistente poi si mostrava solo al giro di `ritocco`, fino a 2 s
-// dopo. Qui si fanno insieme, a ogni sblocco riuscito: `pannello_fisso` torna falso, il pannello di un rifiuto di prima si chiude e
-// la schermata dell'assistente si mostra subito. Va chiamata da un compito (dialogo, voce), mai da una callback di LVGL.
+// dell'assistente. 29/11/2026, difetto riferito: dopo uno sblocco con la frase giusta il tasto Aggiorna non compariva subito. Causa:
+// dopo un rifiuto un pannello fisso (pannello_fisso, ora tolto: il rifiuto sta nella fascia) restava sopra la schermata, e la
+// schermata dell'assistente si mostrava solo al giro di `ritocco`, fino a 2 s dopo. Qui si mostra subito, a ogni sblocco riuscito.
+// Va chiamata da un compito (dialogo, voce), mai da una callback di LVGL.
 static void sblocco_riuscito(void)
 {
     sbloccato = true;
-    pannello_fisso = false;
     punto_da_chiedere = true;
     bsp_display_lock(0);
-    if (pannello_voce) visibile(pannello_voce, false);   // la risposta all'audio dello sblocco, se ce n'e' una, lo riapre poi
     aggiorna_bloccato();
     bsp_display_unlock();
 }
 
 static volatile bool ferma_ascolto = false;   // la risposta letta (piu' sotto, "risposta a voce"): Chiudi la ferma
-static void tocco_chiudi_voce(lv_event_t *e) { (void)e; ferma_ascolto = true; pannello_fisso = false; visibile(pannello_voce, false); }   // callback di LVGL: blocco gia' preso
+static void tocco_chiudi_voce(lv_event_t *e) { (void)e; ferma_ascolto = true; visibile(pannello_voce, false); }   // callback di LVGL: blocco gia' preso
 
 static const char *nome_modalita(int k)
 {
@@ -1941,25 +1938,24 @@ static bool chiedi_stato_voce(char *risposta)
     }
     // Sblocco (28/11/2026, PROTOCOLLO.md del PC). "ok": questo messaggio ha sbloccato fino a mezzanotte, e la risposta e' quella
     // di sempre. "no": rifiutato; il lavoro e' finito e sullo schermo va SOLO il testo del PC in `nota` (29/11/2026: niente
-    // spiegazioni ne' conteggi locali, ne' la trascrizione). "scollegato": il PC ha dimenticato l'orologio.
+    // spiegazioni ne' conteggi locali, ne' la trascrizione), e va nella fascia di stato, non in un pannello: la griglia del gesto
+    // resta subito usabile (29/11/2026). "scollegato": il PC ha dimenticato l'orologio.
     cJSON *sb = cJSON_GetObjectItemCaseSensitive(r, "sblocco");
     const char *sblocco = cJSON_IsString(sb) ? sb->valuestring : "";
     if (strcmp(sblocco, "no") == 0 || strcmp(sblocco, "scollegato") == 0) {
         const bool via = strcmp(sblocco, "scollegato") == 0;
         cJSON *nota_pc = cJSON_GetObjectItemCaseSensitive(r, "nota");
-        snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s",
-                 via ? "Orologio scollegato: va riabbinato col cavo" : cJSON_IsString(nota_pc) ? nota_pc->valuestring : "");
-        schermo_base = strlen(schermo_voce);
-        ascoltabile = false;
+        ascoltabile = false;   // id_voce e' quello del messaggio rifiutato: Ripeti di una risposta di prima non vale piu'
         sbloccato = false;
         scade_s = 0;
-        pannello_fisso = true;   // da bloccato il pannello si richiuderebbe da solo (aggiorna_bloccato)
         bsp_display_lock(0);
-        visibile(etichetta_tempi, false);   // i tempi del giro prima non appartengono a questo esito
         abilita(tasti_voce[QUALE_RISPOSTA].ripeti, false);
         bsp_display_unlock();
-        mostra_voce(schermo_voce, true);
-        stato_voce(via ? "" : TESTO_BLOCCATO, false);
+        // La fascia accorcia con "..." un testo troppo lungo (stato_voce); la copia e' fatta prima di cJSON_Delete. Poi la
+        // schermata si aggiorna subito: da bloccato compare la griglia.
+        stato_voce(via ? "Orologio scollegato: va riabbinato col cavo"
+                       : cJSON_IsString(nota_pc) && nota_pc->valuestring[0] ? nota_pc->valuestring : "Errore, ripetere", true);
+        cambiato_dal_cavo();
         telemetria_errore("sblocco", via ? "scollegato" : "rifiutato");   // solo l'esito, mai cio' che e' stato detto
         vibra(250);
         cJSON_Delete(r);
@@ -1970,8 +1966,8 @@ static bool chiedi_stato_voce(char *risposta)
     const bool sbloccato_da_frase = strcmp(sblocco, "ok") == 0;
     if (sbloccato_da_frase) leggi_scade(r);
     if (!sbloccato && (sbloccato_da_frase || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "fine")))) {
-        // Appena lo sblocco riesce lo schermo e' quello dell'assistente (sblocco_riuscito: pannello di un rifiuto chiuso,
-        // pannello_fisso falso); la fascia non dice piu' come sbloccare. Il lavoro, se c'e', prosegue come un messaggio normale.
+        // Appena lo sblocco riesce lo schermo e' quello dell'assistente (sblocco_riuscito); la fascia non dice piu' come
+        // sbloccare. Il lavoro, se c'e', prosegue come un messaggio normale.
         sblocco_riuscito();
         stato_voce("", false);
         if (sbloccato_da_frase) vibra_due();
