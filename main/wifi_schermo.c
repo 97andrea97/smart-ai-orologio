@@ -3,8 +3,10 @@
 // andata; "Cerca nuove" porta alla scansione. Il giro della wifi si ferma (pausa) solo per la scansione e la password.
 // Schermata Wifi (27/11/2026): aggiungere una rete dallo schermo, senza cavo (prima si poteva solo dalla seriale, e fuori
 // casa l'orologio restava con "nessun wifi"). Si apre col tasto "Wifi" in alto a destra (main.c), mai durante la voce o
-// lo scaricamento di un aggiornamento. Scansione, elenco per segnale, password con la tastiera di LVGL (visibile mentre
-// si scrive: i tasti sono piccoli); Salva prova per prima la rete nuova e dice com'e' andata.
+// lo scaricamento di un aggiornamento. Scansione, elenco per segnale, password con una tastiera nostra (29/11/2026, al posto
+// di quella di LVGL: 10-12 tasti per riga erano larghi 30 px, 2,5 mm sullo schermo vero; qui 7 colonne e sei righe, tasti di
+// circa 52 x 62 px, a tutto schermo mentre si scrive); la password si vede mentre si scrive. Salva prova per prima la rete
+// nuova e dice com'e' andata.
 // Tutto qui gira nel compito di LVGL col blocco preso: le callback dei tocchi e un timer di LVGL, che legge le variabili
 // scritte dal gestore degli eventi wifi in rete.c. I tocchi segnano solo cosa fare (richiesta) e lo fa il timer: cosi' un
 // oggetto non si cancella dentro il suo stesso evento.
@@ -45,6 +47,12 @@ typedef enum { AZ_NIENTE, AZ_CERCA, AZ_CHIUDI, AZ_RETE, AZ_SALVA, AZ_ANNULLA, AZ
 typedef enum { SC_FERMA, SC_DA_AVVIARE, SC_IN_CORSO } scansione_t;
 typedef enum { ESITO_IN_CORSO, ESITO_OK, ESITO_NO } esito_t;
 
+// Tastiera della password (29/11/2026): la pagina in uso sta in `mappa` e `ctrl` (nella PSRAM, dentro dati_t), nel formato di
+// lv_buttonmatrix_set_map e lv_buttonmatrix_set_ctrl_map. La pagina piu' piena ha 34 tasti e 5 a capo: i limiti sono quelli
+// della pagina piu' grande con un po' di margine, e il costruttore (pagina) non scrive mai oltre.
+#define TASTI_MAX    40
+#define TASTI_MAPPA  48   // i tasti, gli a capo e la stringa vuota che chiude la mappa
+
 typedef struct {
     rete_vista_t trovate[MAX_ELENCO];
     int n_trovate;
@@ -59,10 +67,12 @@ typedef struct {
     bool da_salvate;               // la rete scelta viene dalle salvate: "Elenco" torna li'
     bool stacco;                   // in attesa del distacco prima di provare la salvata scelta
     uint32_t salvate_ms;
+    const char *mappa[TASTI_MAPPA];
+    lv_buttonmatrix_ctrl_t ctrl[TASTI_MAX];
 } dati_t;
 
 static dati_t *d = NULL;
-static lv_obj_t *fondo = NULL, *etichetta = NULL, *elenco = NULL, *campo = NULL;
+static lv_obj_t *fondo = NULL, *etichetta = NULL, *elenco = NULL, *campo = NULL, *tastiera = NULL;
 static lv_timer_t *timer = NULL;
 static volatile bool aperta = false;
 static volatile azione_t richiesta = AZ_NIENTE;   // la scrivono i tocchi e wifi_schermo_chiudi_presto (compito orecchio)
@@ -87,12 +97,107 @@ static void tocco(lv_event_t *e)
     indice = (int)(v >> 8);
 }
 
-// La tastiera: il suo tasto di conferma vale Salva, quello della tastiera vale Annulla.
-static void tocco_tastiera(lv_event_t *e)
+// ---- la tastiera della password (29/11/2026) -------------------------------------------------------------------
+// Una lv_buttonmatrix con le nostre pagine: sette colonne (con la larghezza di 386 px sono tasti da circa 52 px; il giro
+// di prima ne aveva 10-12 per riga) e sei righe (circa 62 px). Le pagine sono tabelle fisse nella flash; la pagina in uso si
+// compone in dati_t (PSRAM) con pagina(), da un'unica tabella, cosi' i tasti e le loro larghezze non possono andare fuori passo.
+// Tutti i tasti della tabella: lettere, cifre e i 32 simboli stampabili dell'ASCII (le password WPA sono ASCII), piu' lo spazio.
+// Il tocco si conferma al rilascio (CLICK_TRIG): il dito che scivola via da un tasto non scrive niente; il cancella e' a tocco
+// e si ripete tenendolo premuto. Annulla e Salva stanno nell'ultima riga di ogni pagina e valgono come i tasti di prima.
+#define TAST_L       386   // larghezza della tastiera (410 meno i bordi arrotondati dello schermo)
+#define TAST_H       396   // sei righe da circa 62 px e cinque spazi da 4 px
+#define TAST_FONDO   12    // distanza dal bordo in basso
+#define TAST_SPAZIO  4
+
+#define T_ABC     "ABC"
+#define T_MIN     "abc"
+#define T_NUM     "1#"
+#define T_ALTRI   "#+="
+#define T_SPAZIO  "spazio"
+#define T_CANC    LV_SYMBOL_BACKSPACE
+#define T_SALVA   "Salva"
+#define T_ANNULLA "Annulla"
+
+typedef struct { const char *t; uint8_t w; uint8_t controllo; } tasto_t;   // w: larghezza in colonne, 0 = a capo
+#define TK(x)      { x, 1, 0 }
+#define TCT(x, w)  { x, w, 1 }
+#define TSP(w)     { T_SPAZIO, w, 0 }
+#define TNL        { "\n", 0, 0 }
+#define TFINE      { NULL, 0, 0 }
+#define TRIGA_AZIONI TNL, TCT(T_ANNULLA, 3), TCT(T_SALVA, 4), TFINE
+
+static const tasto_t PAG_MIN[] = {
+    TK("a"), TK("b"), TK("c"), TK("d"), TK("e"), TK("f"), TK("g"), TNL,
+    TK("h"), TK("i"), TK("j"), TK("k"), TK("l"), TK("m"), TK("n"), TNL,
+    TK("o"), TK("p"), TK("q"), TK("r"), TK("s"), TK("t"), TK("u"), TNL,
+    TK("v"), TK("w"), TK("x"), TK("y"), TK("z"), TCT(T_CANC, 2), TNL,
+    TCT(T_ABC, 2), TCT(T_NUM, 2), TSP(3),
+    TRIGA_AZIONI
+};
+static const tasto_t PAG_MAI[] = {
+    TK("A"), TK("B"), TK("C"), TK("D"), TK("E"), TK("F"), TK("G"), TNL,
+    TK("H"), TK("I"), TK("J"), TK("K"), TK("L"), TK("M"), TK("N"), TNL,
+    TK("O"), TK("P"), TK("Q"), TK("R"), TK("S"), TK("T"), TK("U"), TNL,
+    TK("V"), TK("W"), TK("X"), TK("Y"), TK("Z"), TCT(T_CANC, 2), TNL,
+    TCT(T_MIN, 2), TCT(T_NUM, 2), TSP(3),
+    TRIGA_AZIONI
+};
+static const tasto_t PAG_NUM[] = {
+    TK("1"), TK("2"), TK("3"), TK("4"), TK("5"), TK("6"), TK("7"), TNL,
+    TK("8"), TK("9"), TK("0"), TK("@"), TK("#"), TK("$"), TK("%"), TNL,
+    TK("&"), TK("*"), TK("-"), TK("_"), TK("+"), TK("="), TK("/"), TNL,
+    TK("("), TK(")"), TK("!"), TK("?"), TK("."), TK(","), TK(":"), TNL,
+    TCT(T_MIN, 2), TCT(T_ALTRI, 2), TSP(2), TCT(T_CANC, 1),
+    TRIGA_AZIONI
+};
+static const tasto_t PAG_ALTRI[] = {
+    TK("\""), TK("'"), TK(";"), TK("<"), TK(">"), TK("["), TK("]"), TNL,
+    TK("\\"), TK("^"), TK("`"), TK("{"), TK("|"), TK("}"), TK("~"), TNL,
+    TK("1"), TK("2"), TK("3"), TK("4"), TK("5"), TK("6"), TK("7"), TNL,
+    TK("8"), TK("9"), TK("0"), TK("-"), TK("_"), TK("."), TK(","), TNL,
+    TCT(T_MIN, 2), TCT(T_NUM, 2), TSP(2), TCT(T_CANC, 1),
+    TRIGA_AZIONI
+};
+enum { PAGINA_MIN, PAGINA_MAI, PAGINA_NUM, PAGINA_ALTRI };
+static const tasto_t *const PAGINE[] = { PAG_MIN, PAG_MAI, PAG_NUM, PAG_ALTRI };
+
+// Compone la pagina `p` in dati_t e la dice alla tastiera. Mappa e tasti nascono dallo stesso ciclo: il loro numero e' uguale per
+// costruzione (lv_buttonmatrix_set_ctrl_map copia tanti elementi quanti sono i tasti). Col blocco di LVGL preso.
+static void pagina(int p)
 {
-    lv_event_code_t c = lv_event_get_code(e);
-    if (c == LV_EVENT_READY) richiesta = AZ_SALVA;
-    else if (c == LV_EVENT_CANCEL) richiesta = AZ_ANNULLA;
+    if (!tastiera || !d || p < 0 || p >= (int)(sizeof PAGINE / sizeof PAGINE[0])) return;
+    int nm = 0, nc = 0;
+    for (const tasto_t *k = PAGINE[p]; k->t; k++) {
+        if (nm >= TASTI_MAPPA - 1 || nc >= TASTI_MAX) break;   // un posto resta per la stringa vuota che chiude la mappa
+        d->mappa[nm++] = k->t;
+        if (k->w == 0) continue;   // a capo: nella mappa, non fra i tasti
+        uint32_t f = k->w;
+        if (k->controllo) f |= LV_BUTTONMATRIX_CTRL_CHECKED;   // i tasti di servizio in un altro colore
+        if (strcmp(k->t, T_CANC) != 0) f |= LV_BUTTONMATRIX_CTRL_CLICK_TRIG | LV_BUTTONMATRIX_CTRL_NO_REPEAT;
+        d->ctrl[nc++] = (lv_buttonmatrix_ctrl_t)f;
+    }
+    d->mappa[nm] = "";
+    lv_buttonmatrix_set_map(tastiera, d->mappa);
+    lv_buttonmatrix_set_ctrl_map(tastiera, d->ctrl);
+}
+
+// Un tasto premuto (callback di LVGL, blocco gia' preso). I tasti di servizio non scrivono: cambiano pagina, cancellano, oppure
+// segnano Salva o Annulla, che fa il timer (un oggetto non si cancella dentro il suo stesso evento).
+static void tocco_tasto(lv_event_t *e)
+{
+    (void)e;
+    if (!tastiera || !campo) return;
+    const char *t = lv_buttonmatrix_get_button_text(tastiera, lv_buttonmatrix_get_selected_button(tastiera));
+    if (!t) return;
+    if (strcmp(t, T_SALVA) == 0) richiesta = AZ_SALVA;
+    else if (strcmp(t, T_ANNULLA) == 0) richiesta = AZ_ANNULLA;
+    else if (strcmp(t, T_ABC) == 0) pagina(PAGINA_MAI);
+    else if (strcmp(t, T_MIN) == 0) pagina(PAGINA_MIN);
+    else if (strcmp(t, T_NUM) == 0) pagina(PAGINA_NUM);
+    else if (strcmp(t, T_ALTRI) == 0) pagina(PAGINA_ALTRI);
+    else if (strcmp(t, T_CANC) == 0) lv_textarea_delete_char(campo);
+    else if (strcmp(t, T_SPAZIO) == 0) lv_textarea_add_text(campo, " ");
+    else lv_textarea_add_text(campo, t);
 }
 
 static void tasto(const char *testo, azione_t az, lv_align_t dove, int x, int y, int w, int h)
@@ -164,7 +269,7 @@ static void nuova_vista(void)
 {
     svuota_campo();
     lv_obj_clean(fondo);
-    etichetta = elenco = NULL;
+    etichetta = elenco = tastiera = NULL;   // lv_obj_clean ha cancellato anche la tastiera, se c'era
     if (d) d->in_salvate = false;
 }
 
@@ -286,29 +391,47 @@ static void vista_elenco(bool cerca)
 static void vista_password(const char *avviso)
 {
     nuova_vista();
+    // Tutto lo schermo per scrivere (29/11/2026): una riga col nome della rete, il campo con la password in chiaro (si controlla
+    // mentre si scrive) e sotto la tastiera, che prende il resto. Salva e Annulla sono nell'ultima riga della tastiera.
     etichetta = scritta(4, &lv_font_montserrat_18);
+    lv_label_set_long_mode(etichetta, LV_LABEL_LONG_MODE_DOTS);   // una riga sola: un nome lungo finisce in puntini
+    lv_obj_set_height(etichetta, 24);
     if (avviso) lv_label_set_text(etichetta, avviso);
     else lv_label_set_text_fmt(etichetta, "Password di %s", d->scelta);
     campo = lv_textarea_create(fondo);
-    lv_obj_set_size(campo, 390, 54);
-    lv_obj_align(campo, LV_ALIGN_TOP_MID, 0, 50);
+    lv_obj_set_size(campo, TAST_L, 56);
+    lv_obj_align(campo, LV_ALIGN_TOP_MID, 0, 34);
     lv_textarea_set_one_line(campo, true);
-    lv_textarea_set_password_mode(campo, false);   // visibile mentre si scrive: i tasti sono piccoli
+    lv_textarea_set_password_mode(campo, false);   // visibile mentre si scrive: si controlla cio' che si e' toccato
     lv_textarea_set_max_length(campo, PASSWORD_MAX);
     lv_obj_set_style_text_font(campo, &lv_font_montserrat_24, 0);
     lv_obj_set_style_bg_color(campo, lv_color_hex(COLORE_RIGA), 0);
     lv_obj_set_style_bg_opa(campo, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(campo, lv_color_white(), 0);
     lv_obj_add_state(campo, LV_STATE_FOCUSED);   // si vede il cursore
-    tasto("Salva", AZ_SALVA, LV_ALIGN_TOP_LEFT, 15, 110, 180, 52);
-    tasto("Annulla", AZ_ANNULLA, LV_ALIGN_TOP_RIGHT, -15, 110, 180, 52);
-    // Tastiera di LVGL: minuscole, maiuscole (ABC), numeri e simboli (1#).
-    lv_obj_t *k = lv_keyboard_create(fondo);
-    lv_obj_set_size(k, 410, 334);
-    lv_obj_align(k, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_text_font(k, &lv_font_montserrat_18, 0);
-    lv_keyboard_set_textarea(k, campo);
-    lv_obj_add_event_cb(k, tocco_tastiera, LV_EVENT_ALL, NULL);
+    // La tastiera: dimensioni e stili a mano (la matrice di tasti di LVGL e' quella della tastiera di LVGL, ma senza i suoi
+    // tasti da 30 px). Le pagine vengono da pagina(). Oggetti di LVGL nella PSRAM; nessuna memoria interna in piu'.
+    tastiera = lv_buttonmatrix_create(fondo);
+    lv_obj_set_size(tastiera, TAST_L, TAST_H);
+    lv_obj_align(tastiera, LV_ALIGN_BOTTOM_MID, 0, -TAST_FONDO);
+    lv_obj_remove_flag(tastiera, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(tastiera, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(tastiera, 0, 0);
+    lv_obj_set_style_pad_all(tastiera, 0, 0);
+    lv_obj_set_style_pad_row(tastiera, TAST_SPAZIO, 0);
+    lv_obj_set_style_pad_column(tastiera, TAST_SPAZIO, 0);
+    lv_obj_set_style_bg_color(tastiera, lv_color_hex(COLORE_RIGA), LV_PART_ITEMS);
+    lv_obj_set_style_bg_opa(tastiera, LV_OPA_COVER, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(tastiera, 0, LV_PART_ITEMS);
+    lv_obj_set_style_shadow_width(tastiera, 0, LV_PART_ITEMS);
+    lv_obj_set_style_radius(tastiera, 12, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(tastiera, lv_color_white(), LV_PART_ITEMS);
+    lv_obj_set_style_text_font(tastiera, &lv_font_montserrat_24, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(tastiera, lv_color_hex(COLORE_TASTO), LV_PART_ITEMS | LV_STATE_CHECKED);   // tasti di servizio
+    lv_obj_set_style_text_color(tastiera, lv_color_white(), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(tastiera, lv_color_hex(0x3C7A94), LV_PART_ITEMS | LV_STATE_PRESSED);
+    pagina(PAGINA_MIN);
+    lv_obj_add_event_cb(tastiera, tocco_tasto, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
 static void vista_piena(void)
@@ -394,7 +517,7 @@ static void salva(void)
         const char *t = lv_textarea_get_text(campo);
         size_t n = t ? strlen(t) : 0;
         if (n < PASSWORD_MIN || n > PASSWORD_MAX) {
-            lv_label_set_text(etichetta, "Almeno 8 caratteri: correggi e tocca Salva");
+            lv_label_set_text(etichetta, "Servono almeno 8 caratteri");   // una riga sola: l'etichetta ha l'altezza di una riga
             return;
         }
         memcpy(d->segreto, t, n);
@@ -468,7 +591,7 @@ static void chiudi(void)
     svuota_campo();
     if (timer) { lv_timer_delete(timer); timer = NULL; }
     lv_obj_delete(fondo);
-    fondo = etichetta = elenco = NULL;
+    fondo = etichetta = elenco = tastiera = NULL;
     if (d) { memset(d, 0, sizeof *d); free(d); d = NULL; }
     rete_pausa(false);   // il giro fra le reti salvate riparte (se dopo Salva non e' gia' ripartito)
     aperta = false;
