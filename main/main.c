@@ -715,6 +715,7 @@ static bool punto_mai = true;                         // nessun punto ancora dis
 static lv_obj_t *sezioni = NULL;   // `assistente` e' dichiarato in testa
 static lv_obj_t *p_voce[PUNTO_SEZIONI * PUNTO_VOCI];  // l'etichetta del contesto di ogni voce, NULL se non ce n'e'
 static uint32_t punto_chiesto_ms = 0;                 // solo `ritocco`
+static uint32_t richieste_chieste_ms = 0;             // solo `ritocco`: l'ultima volta che ha chiesto le richieste (schermo acceso o spento)
 static uint32_t punto_mostrato_ms = 0;                // solo `ritocco`: da quando il punto e' in vista (0 = non ancora)
 static volatile bool punto_visto_mandato = false;
 static char punto_annunciato[33];                     // solo il dialogo: l'ultimo id letto da solo o segnalato con la vibrazione
@@ -930,6 +931,12 @@ static void punto_visto_controlla(uint32_t t)
 // APPROVATORE_OGNI_MS. Le richieste si chiedono insieme al punto (stesso ritmo, `ritocco`) e stanno in cima alla schermata
 // dell'assistente, una scheda per richiesta; una richiesta nuova vibra in ogni modalita' tranne Silenzioso.
 #define RICHIESTE_MAX 3                       // OROLOGIO_RICHIESTE_MAX del PC: le altre restano sul telefono
+// Ogni quanto, a schermo spento e in modalita' In ascolto, si chiedono le richieste (il PC non puo' chiamare l'orologio: e'
+// l'orologio che chiede). Assoluto: e' il tempo d'attesa accettabile per un'approvazione (una pubblicazione che aspetta un si'
+// da mezzo minuto), non una percentuale di niente. Da ritarare con le misure della batteria (il PC le calcola per versione e
+// per modalita', PROTOCOLLO.md "Batteria"): ogni chiamata costa una connessione al ponte, perche' a 30 s la connessione sicura
+// aperta e' gia' chiusa (RIUSO_MAX_FERMA_MS di rete.c e' 15 s).
+#define RICHIESTE_SPENTO_OGNI_MS 30000
 #define CONFERMA_MS   5000                    // il tempo per il secondo tocco ("Confermo"), poi torna "Si'"
 // Una richiesta di diventare approvatore vive sul PC VITA_RICHIESTA_SERRATURA_MS (10 minuti) e ne resta una sola in attesa:
 // rimandarla piu' spesso farebbe solo suonare il telefono di nuovo. Lo stesso numero, non scalato.
@@ -1113,6 +1120,18 @@ static void richieste_ricevi(const cJSON *r)
     snprintf(rich_firma, sizeof rich_firma, "%s", firma);
     richieste_mai = false;
     if (box_rich) disegna_richieste_bloccato();
+    // Una richiesta NUOVA a schermo spento lo accende sulla richiesta con Si'/No (29/11/2026, eccezione voluta a "solo PWR
+    // accende": senza, chi porta l'orologio non sa che deve guardare). La schermata dell'assistente si mostra in cima, dove stanno
+    // le richieste; un pannello di risposta rimasto aperto si chiude (la risposta resta nell'app). Solo da sbloccato: da
+    // bloccato la richiesta si vedrebbe comunque solo dopo lo sblocco.
+    if (nuova && schermo_spento && sbloccato) {
+        accendi_bloccato();
+        if (pannello_voce) visibile(pannello_voce, false);
+        in_impostazioni = false;
+        aggiorna_bloccato();
+        if (assistente) lv_obj_scroll_to_y(assistente, 0, LV_ANIM_OFF);
+        lv_display_trigger_activity(NULL);
+    }
     bsp_display_unlock();
 }
 
@@ -1121,7 +1140,9 @@ static void approvazioni_risposta(const char *inviato, const cJSON *r, bool ok, 
 {
     if (!ok && strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); return; }
     if (strstr(inviato, "\"richieste\"")) {
-        if (ok) { richieste_ricevi(r); approvatore_se_serve(); }
+        // L'approvatore si rimanda solo a schermo acceso: a schermo spento (modalita' In ascolto) rimandarlo ogni 10 minuti
+        // farebbe suonare il telefono senza che nessuno guardi l'orologio.
+        if (ok) { richieste_ricevi(r); if (!schermo_spento) approvatore_se_serve(); }
         return;
     }
     if (strstr(inviato, "\"approvatore\"")) {
@@ -2425,12 +2446,18 @@ static void ritocco(void *arg)
         // Schermata dell'assistente (29/11/2026): il punto quando serve (punto_da_chiedere) e ogni PUNTO_OGNI_MS a schermo acceso,
         // sbloccato e con la wifi; mai mentre la voce lavora (si riprova al giro dopo). Poi il "visto".
         const uint32_t t = adesso_ms();
-        if (sbloccato && !schermo_spento && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata
-            && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
+        const bool in_linea = sbloccato && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata;
+        if (in_linea && !schermo_spento && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
             punto_da_chiedere = false;
             punto_chiesto_ms = t;
+            richieste_chieste_ms = t;
             spedisci("{\"t\":\"punto\"}");
             spedisci("{\"t\":\"richieste\"}");   // le approvazioni, allo stesso ritmo (29/11/2026)
+        } else if (in_linea && schermo_spento && consumo == CONSUMO_IN_ASCOLTO && t - richieste_chieste_ms >= RICHIESTE_SPENTO_OGNI_MS) {
+            // In ascolto (29/11/2026): a schermo spento solo le richieste di approvazione, senza il punto. Una richiesta nuova
+            // vibra e accende lo schermo (richieste_ricevi). Il giro e' di 2 s: l'intervallo vero e' fra 30 e 32 s.
+            richieste_chieste_ms = t;
+            spedisci("{\"t\":\"richieste\"}");
         }
         punto_visto_controlla(t);
         vTaskDelay(pdMS_TO_TICKS(2000));
