@@ -138,13 +138,18 @@ static int ultimo_x = -1, ultimo_y = -1;   // posizione precedente del dito, per
 #define COLORE_BATT_BASSA  0xE06C5A
 static int batt_percento = -1;
 // Schermo: si spegne dopo SCHERMO_SPENTO_DOPO_MS senza tocchi (25/11/2026, batteria). Assoluta: e' il tempo di lettura
-// di una riga dello schermo; diventera' una preferenza impostabile dall'app. Lo riaccendono PWR, BOOT, un tocco (che non
-// arriva ai tasti) o un messaggio del PC. PWR a schermo acceso lo spegne subito. Controllo ogni VEGLIA_PASSO_MS.
+// di una riga dello schermo; diventera' una preferenza impostabile dall'app. PWR a schermo acceso lo spegne subito.
+// Controllo ogni VEGLIA_PASSO_MS.
+// Lo riaccende SOLO il tasto PWR (richiesta del 29/11/2026: "voglio togliere l'impostazione che quando tocco lo schermo si
+// accende, lo accendero' solo col tastino power"). Un tocco a schermo spento non fa niente (il velo lo assorbe), una risposta o
+// un messaggio del PC si scrivono sullo schermo spento e si vedono alla prossima accensione. Due eccezioni volute: la fascia
+// "Ti ascolto" mentre BOOT registra (serve a sapere da quanto ascolta) e una richiesta di approvazione NUOVA (altrimenti chi
+// porta l'orologio non sa che deve guardare).
 #define SCHERMO_SPENTO_DOPO_MS 30000   // 30 s, scelta del 25/11/2026 (15 s era troppo poco)
 #define VEGLIA_PASSO_MS        200
 #define TASTO_BOOT             GPIO_NUM_0
 static volatile bool schermo_spento = false;
-static lv_obj_t *velo = NULL;   // copre tutto a schermo spento: il primo tocco riaccende e basta
+static lv_obj_t *velo = NULL;   // copre tutto a schermo spento e assorbe i tocchi: non riaccende (29/11/2026), cosi' non arrivano ai tasti sotto
 static bool batt_in_carica = false;
 static int batt_mv = -1;   // tensione in millivolt, -1 = non letta
 // Misura della batteria (25/11/2026, PROTOCOLLO.md del PC, "Batteria"): ogni messaggio al PC porta "batt" (percentuale,
@@ -247,8 +252,10 @@ static void aggiorna_bloccato(void)
 // Il riposo e il risveglio del pannello tengono il blocco di LVGL per circa 120 ms (bsp_display_sleep): per questo il
 // registratore (`orecchio`) non prende mai quel blocco mentre registra (continua_registrazione) e BOOT ascolta subito anche a
 // schermo spento; la fascia "Ti ascolto" la scrive veglia.
-// Il touch resta acceso apposta: e' lui che sveglia col tocco (velo). Il pacchetto non espone il suo handle e il driver
-// esp_lcd_touch_ft5x06 non ha enter_sleep; il chip va gia' da solo in scansione rada dopo 2 s senza tocchi.
+// Il touch resta acceso (dal 29/11/2026 non sveglia piu': il tocco serve solo al velo per non arrivare ai tasti sotto). Metterlo a
+// riposo per risparmiare non si puo' con quello che c'e' qui: il pacchetto della scheda tiene privato il suo handle (`tp` in
+// esp32_s3_touch_amoled_2_06.c) e il driver esp_lcd_touch_ft5x06 non ha enter_sleep; il chip va gia' da solo in scansione rada
+// dopo 2 s senza tocchi.
 // Se il pannello non risponde al comando, lo si scrive nel registro e si va avanti come prima (solo luce a zero).
 #define LUCE_RISERVA_MS 300
 static volatile bool luce_al_ridisegno = false;   // vero fra il risveglio del pannello e la luce accesa
@@ -314,12 +321,11 @@ static const char *con_batteria(const char *json, char *fuori, size_t cap)
     return fuori;
 }
 
-static void tocco_velo(lv_event_t *e) { (void)e; accendi_bloccato(); }   // callback di LVGL: blocco gia' preso
-
+// Scrive nella fascia di stato. A schermo spento il testo cambia solo in memoria e si vede alla prossima accensione (col tasto
+// PWR): una risposta o un messaggio del PC non riaccendono piu' lo schermo (29/11/2026).
 static void messaggio(const char *testo)
 {
     bsp_display_lock(0);
-    accendi_bloccato();   // una risposta del PC si vede subito
     lv_label_set_text(etichetta_messaggio, testo);
     aggiorna_bloccato();
     bsp_display_unlock();
@@ -346,10 +352,7 @@ __attribute__((noinline)) static void stato_voce(const char *testo, bool sveglia
     }
     bsp_display_lock(0);
     lv_label_set_text(etichetta_messaggio, riga);
-    if (sveglia) {
-        accendi_bloccato();
-        lv_display_trigger_activity(NULL);
-    }
+    if (sveglia && !schermo_spento) lv_display_trigger_activity(NULL);   // schermo gia' acceso: resta acceso un po' di piu'; spento non si riaccende
     bsp_display_unlock();
 }
 
@@ -360,16 +363,15 @@ static void errore_voce(const char *origine, const char *testo)
     stato_voce(testo, true);
 }
 
-// Il pannello della voce con la risposta. `sveglia`: riaccende lo schermo e mostra il pannello (risposta arrivata). Senza,
-// cambia solo il testo: mentre si aspetta la risposta lo schermo non si riaccende (batteria) e un pannello chiuso con
-// Chiudi resta chiuso fino alla risposta.
+// Il pannello della voce con la risposta. `sveglia`: mostra il pannello (risposta arrivata); con lo schermo spento il pannello
+// si apre in memoria e lo schermo NON si riaccende (dal 29/11/2026 solo PWR lo accende): la risposta si vede alla prossima
+// accensione. Senza, cambia solo il testo: un pannello chiuso con Chiudi resta chiuso fino alla risposta.
 static void mostra_voce(const char *testo, bool sveglia)
 {
     bsp_display_lock(0);
     lv_label_set_text(testo_voce, testo);
     if (sveglia) {
-        accendi_bloccato();
-        lv_display_trigger_activity(NULL);
+        if (!schermo_spento) lv_display_trigger_activity(NULL);
         visibile(pannello_voce, true);
         lv_obj_scroll_to_y(pannello_voce, 0, LV_ANIM_OFF);
     }
@@ -1316,8 +1318,7 @@ static void disegna(void)
     velo = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(velo);
     lv_obj_set_size(velo, LV_PCT(100), LV_PCT(100));
-    lv_obj_add_flag(velo, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(velo, tocco_velo, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(velo, LV_OBJ_FLAG_CLICKABLE);   // assorbe i tocchi a schermo spento; nessuna callback: non riaccende (29/11/2026)
     lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
     lv_display_add_event_cb(lv_display_get_default(), ridisegnato, LV_EVENT_REFR_READY, NULL);   // luce al risveglio
 }
@@ -2229,22 +2230,50 @@ static void parla(void *arg)
     }
 }
 
-// Veglia: tasti PWR e BOOT, e spegnimento dello schermo dopo un po' senza tocchi.
+// Spegnimento con PWR tenuto premuto (29/11/2026, richiesta: "vorrei poterlo spegnere piu' facilmente premendo power per solo 3
+// secondi"). Il PMU segnala la pressione lunga a 2,5 s (batteria.c: il valore piu' vicino a 3 s che il chip offre); qui "Mi spengo"
+// resta sullo schermo PWR_LUNGO_AVVISO_MS (lo schermo si accende per dirlo: PWR e' il tasto che accende) e poi si spegne via PMU,
+// la stessa funzione dello spegnimento a batteria scarica. Assoluto e cautela nostra: il tempo di vedere la scritta.
+// PWR_LUNGO_IGNORA_MS: una pressione breve segnalata insieme o poco dopo la lunga (non so, dal sorgente di XPowersLib, se il chip
+// le tiene esclusive) non e' un'altra pressione e non accende ne' spegne lo schermo. Assoluto: poco piu' di un giro e mezzo di
+// una pressione normale.
+#define PWR_LUNGO_AVVISO_MS 500
+#define PWR_LUNGO_IGNORA_MS 3000
+static void spegni_con_pwr(void)
+{
+    ESP_LOGW(TAG, "PWR tenuto premuto: mi spengo");
+    bsp_display_lock(0);
+    accendi_bloccato();
+    lv_label_set_text(etichetta_messaggio, "Mi spengo");
+    lv_display_trigger_activity(NULL);
+    bsp_display_unlock();
+    vibra(250);
+    vTaskDelay(pdMS_TO_TICKS(PWR_LUNGO_AVVISO_MS));
+    batteria_spegni();
+    vTaskDelay(pdMS_TO_TICKS(1000));   // qui solo se l'AXP2101 non ha tagliato la corrente
+    errore_msg("batteria", "Spegnimento non riuscito");
+}
+
+// Veglia: tasto PWR (breve e lungo) e spegnimento dello schermo dopo un po' senza tocchi. BOOT qui non fa piu' niente: non
+// riaccende lo schermo (29/11/2026), registra `orecchio` e la fascia "Ti ascolto" accende lo schermo da sola.
 static void veglia(void *arg)
 {
     (void)arg;
-    bool boot_prima = false;
     int32_t ascolto_mostrato = -1;
+    uint32_t pwr_lungo_ms = 0;   // quando e' stata vista l'ultima pressione lunga (0 = mai)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(VEGLIA_PASSO_MS));
+        const bool lungo = batteria_tasto_pwr_lungo();
         bool pwr = batteria_tasto_pwr();
-        bool boot = gpio_get_level(TASTO_BOOT) == 0;
-        bool boot_premuto = boot && !boot_prima;
-        boot_prima = boot;
+        if (lungo) {
+            pwr_lungo_ms = adesso_ms() | 1;
+            spegni_con_pwr();   // torna solo se lo spegnimento non e' riuscito
+        }
+        if (pwr && pwr_lungo_ms && adesso_ms() - pwr_lungo_ms < PWR_LUNGO_IGNORA_MS) pwr = false;
         bsp_display_lock(0);
         if (pwr && !schermo_spento) spegni_bloccato();
-        // BOOT riaccende senza vibrare: la vibrazione e' quella di `orecchio`, quando i microfoni ascoltano davvero.
-        else if ((pwr || boot_premuto) && schermo_spento) { accendi_bloccato(); if (pwr) vibra(30); }
+        // Solo PWR riaccende lo schermo (29/11/2026).
+        else if (pwr && schermo_spento) { accendi_bloccato(); vibra(30); }
         // Mentre si scarica un aggiornamento non si spegne da solo (27/11/2026, passo 2): l'avanzamento lo riaccenderebbe a ogni
         // 10% e chi aggiorna guarda. PWR lo spegne lo stesso. Mentre registra nemmeno: la fascia dice da quanto ascolta.
         else if (!schermo_spento && !scarico_in_corso && ascolto_s < 0 && lv_display_get_inactive_time(NULL) > SCHERMO_SPENTO_DOPO_MS) spegni_bloccato();
