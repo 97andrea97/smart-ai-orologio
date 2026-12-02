@@ -36,8 +36,13 @@ long voce_registra(int16_t *pcm, size_t max_campioni, bool (*continua)(void));
 // Campioni gia' scritti in `pcm` dalla registrazione in corso: voce_registra li aggiorna dopo ogni lettura, cosi' un altro
 // compito puo' mandarli mentre si registra (26/11/2026, audio a pezzi).
 extern volatile size_t voce_campioni_pronti;
-// Manda la registrazione al PC a pezzi; solo l'ultimo aspetta la risposta, che finisce in `risposta`.
-ponte_esito_t voce_spedisci(const int16_t *pcm, size_t campioni, char *risposta, size_t cap);
+// Campi in piu' dell'ultimo pezzo (02/12/2026 sera, PROTOCOLLO.md del PC "Risposte e motore dal dispositivo"): a chi risponde
+// (`,"f":"<id>","g":"D1"`) o quale motore (`,"mod":"locale"`). Comincia con la virgola; vuoto = come prima. Il piu' lungo e'
+// circa 65 caratteri.
+#define VOCE_EXTRA_CAP 80
+// Manda la registrazione al PC a pezzi; solo l'ultimo aspetta la risposta, che finisce in `risposta`. `extra`: i campi in piu'
+// dell'ultimo pezzo (VOCE_EXTRA_CAP), o NULL.
+ponte_esito_t voce_spedisci(const int16_t *pcm, size_t campioni, const char *extra, char *risposta, size_t cap);
 
 // Audio a pezzi mentre registra (26/11/2026, STATO.md del PC "Audio a pezzi dall'orologio"): un pezzo parte appena ci sono
 // VOCE_FLUSSO_MIN_MS di audio nuovo (fino a VOCE_PEZZO_BYTE se la rete resta indietro); VOCE_FLUSSO_RISERVA_MS restano
@@ -68,6 +73,7 @@ typedef struct {
     uint8_t *adpcm;       // pezzo codificato, nella PSRAM
     int16_t *ridotto;     // pezzo a 16 kHz, nella PSRAM
     uint32_t byte_inviati, ms_invio;   // per la banda in salita (telemetria)
+    char extra[VOCE_EXTRA_CAP];        // i campi in piu' dell'ultimo pezzo; voce_giro_apri lo lascia vuoto
 } voce_giro_t;
 // Prepara un giro (id nuovo, JSON per un pezzo da VOCE_PEZZO_BYTE nella PSRAM). false se manca la memoria.
 bool voce_giro_apri(voce_giro_t *g);
