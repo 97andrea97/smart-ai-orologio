@@ -711,13 +711,19 @@ static lv_obj_t *bottone(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb
 #define PUNTO_VISTO_MS 4000
 #define COLORE_VOCE  0x1E2A33
 #define COLORE_TENUE 0x9AA5B1
+#define PUNTO_U       104    // l'ultimo messaggio dell'utente: il PC lo taglia a 100 caratteri (VOCE_OROLOGIO_PUNTO_MAX_ULTIMO)
+#define COLORE_RIMANDO 0x7AA9A1   // "nasce da F3" e "azione A1" si toccano: lo stesso verde acqua del gesto
+#define COLORE_ARMATO  0x8A5A2E   // il tasto Rispondi di una voce a cui va il prossimo messaggio a voce (diventa "Annulla")
 // g: sigla (F1, L1, C1); c: codice (D1, A1); d: "nasce da" (azioni); a: codici delle azioni che nascono da un esito ("A1 A2");
-// q/nq: le scelte pronte di una domanda, r: indice della consigliata o -1.
-typedef struct { char id[33]; char c[8]; char g[8]; char d[8]; char a[24]; char b[PUNTO_B]; char p[PUNTO_P]; char q[PUNTO_Q_N][PUNTO_Q]; int8_t nq, r; } voce_punto_t;
+// q/nq: le scelte pronte di una domanda, r: indice della consigliata o -1; e: scadenza di un'azione (gg/mm/aaaa, 02/12/2026 sera).
+typedef struct { char id[33]; char c[8]; char g[8]; char d[8]; char a[24]; char e[12]; char b[PUNTO_B]; char p[PUNTO_P]; char q[PUNTO_Q_N][PUNTO_Q]; int8_t nq, r; } voce_punto_t;
+// rv: il PC lega una risposta a voce alla voce toccata (tasti Rispondi); loc: il PC ha il modello locale (scelta Claude | Locale);
+// u: l'ultimo messaggio dell'utente (PROTOCOLLO.md del PC, "Risposte e motore dal dispositivo"). Un PC di prima non li manda.
 typedef struct {
     char id[33];
     double quando;
-    bool audio, letto;
+    bool audio, letto, rv, loc;
+    char u[PUNTO_U];
     int n[PUNTO_SEZIONI], nv[PUNTO_SEZIONI];   // voci in tutto, voci arrivate
     voce_punto_t v[PUNTO_SEZIONI][PUNTO_VOCI];
 } punto_t;
@@ -732,6 +738,15 @@ static lv_obj_t *sezioni = NULL;   // `assistente` e' dichiarato in testa
 static lv_obj_t *p_voce[PUNTO_SEZIONI * PUNTO_VOCI];  // l'etichetta del contesto di ogni voce, NULL se non ce n'e'
 static lv_obj_t *p_sc[PUNTO_SEZIONI * PUNTO_VOCI][PUNTO_Q_N];   // i tasti delle scelte di una domanda
 static lv_obj_t *p_fatto[PUNTO_SEZIONI * PUNTO_VOCI];           // il tasto Fatto di un'azione
+static lv_obj_t *p_riga[PUNTO_SEZIONI * PUNTO_VOCI];            // la riga di ogni voce (per arrivarci da "nasce da F3" e "azione A1")
+static lv_obj_t *p_risp[PUNTO_SEZIONI * PUNTO_VOCI];            // il tasto Rispondi di ogni voce (in un esito si vede col contesto)
+// Rispondi a voce (02/12/2026 sera, come Rispondi nell'app): il prossimo messaggio registrato con BOOT va alla conversazione della
+// voce toccata (id del messaggio e sigla). Si scrivono col blocco di LVGL; li legge e li svuota `parla` quando manda la voce.
+static char risp_id[33], risp_sigla[8];
+// Claude o Locale per i messaggi nuovi (memoria.h, MOTORE_*), come la scelta sopra il messaggio nell'app: il tasto c'e' solo se il
+// PC offre il modello locale (punto->loc). La scrive il compito di LVGL, la legge `parla`.
+static volatile int motore_scelto = MOTORE_CLAUDE;
+static lv_obj_t *tasto_motore = NULL, *tasto_motore_testo = NULL;
 static char scelta_inviata[33];                       // la domanda a cui si e' appena risposto: finche' c'e' nel messaggio i suoi tasti restano spenti (col blocco di LVGL)
 static uint32_t punto_chiesto_ms = 0;                 // solo `ritocco`
 static uint32_t richieste_chieste_ms = 0;             // solo `ritocco`: l'ultima volta che ha chiesto le richieste (schermo acceso o spento)
@@ -756,12 +771,91 @@ static lv_obj_t *tasto_piccolo(lv_obj_t *genitore, const char *testo, lv_event_c
     return b;
 }
 
+// Apre o chiude il contesto della voce k e, in un esito, il suo Rispondi (che sta col contesto, come nell'app). Blocco preso.
+static void apri_voce(int k, bool apri)
+{
+    if (p_voce[k]) visibile(p_voce[k], apri);
+    if (k / PUNTO_VOCI == SEZ_FATTO && p_risp[k]) visibile(p_risp[k], apri);
+}
+
 // Callback di LVGL (blocco gia' preso): un tocco sulla voce apre o chiude il suo contesto.
 static void tocco_voce_punto(lv_event_t *e)
 {
     const int k = (int)(intptr_t)lv_event_get_user_data(e);
-    if (k < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI || !p_voce[k]) return;
-    visibile(p_voce[k], lv_obj_has_flag(p_voce[k], LV_OBJ_FLAG_HIDDEN));
+    if (k < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI) return;
+    lv_obj_t *primo = p_voce[k] ? p_voce[k] : (k / PUNTO_VOCI == SEZ_FATTO ? p_risp[k] : NULL);
+    if (!primo) return;
+    apri_voce(k, lv_obj_has_flag(primo, LV_OBJ_FLAG_HIDDEN));
+}
+
+// La sigla con cui una voce si nomina: il codice (D1, A1) o la sigla (F1). Col blocco di LVGL preso.
+static const char *sigla_voce(const voce_punto_t *v) { return v->c[0] ? v->c : v->g; }
+
+// Scritte e colori dei tasti Rispondi secondo la voce scelta (risp_id, risp_sigla). Col blocco di LVGL preso.
+static void aggiorna_rispondi_bloccato(void)
+{
+    if (!punto) return;
+    for (int k = 0; k < PUNTO_SEZIONI * PUNTO_VOCI; k++) {
+        if (!p_risp[k]) continue;
+        const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+        const bool scelta = risp_id[0] && strcmp(risp_id, v->id) == 0 && strcmp(risp_sigla, sigla_voce(v)) == 0;
+        lv_obj_set_style_bg_color(p_risp[k], lv_color_hex(scelta ? COLORE_ARMATO : 0x1E4B5E), 0);
+        if (lv_obj_get_child(p_risp[k], 0)) lv_label_set_text(lv_obj_get_child(p_risp[k], 0), scelta ? "Annulla" : "Rispondi");
+    }
+}
+
+// Rispondi su una voce (02/12/2026 sera, come nell'app): il prossimo messaggio a voce (BOOT) va alla conversazione da cui nasce la
+// voce; un secondo tocco annulla. La fascia di stato dice a chi va. Blocco di LVGL gia' preso (niente stato_voce, che lo prende).
+static void tocco_rispondi(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!punto || k < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI) return;
+    const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+    if (!v->id[0]) return;
+    const char *sigla = sigla_voce(v);
+    if (risp_id[0] && strcmp(risp_id, v->id) == 0 && strcmp(risp_sigla, sigla) == 0) {
+        risp_id[0] = 0;
+        risp_sigla[0] = 0;
+        lv_label_set_text(etichetta_messaggio, "Risposta annullata");
+    } else {
+        snprintf(risp_id, sizeof risp_id, "%s", v->id);
+        snprintf(risp_sigla, sizeof risp_sigla, "%s", sigla);
+        lv_label_set_text_fmt(etichetta_messaggio, "Risposta a %s: tieni premuto BOOT e parla", sigla[0] ? sigla : "questa voce");
+    }
+    vibra(30);
+    aggiorna_rispondi_bloccato();
+}
+
+// "nasce da F3" e "azione A1" (02/12/2026 sera, come i rimandi toccabili dell'app): porta alla voce nominata e ne apre il contesto.
+// `dato` = k * 2 + (0 per "nasce da", 1 per "azione"). Blocco di LVGL gia' preso.
+static void tocco_rimando(lv_event_t *e)
+{
+    const int d = (int)(intptr_t)lv_event_get_user_data(e);
+    const int k = d / 2;
+    if (!punto || d < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI) return;
+    const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+    char cerca[8];
+    if (d % 2 == 0) snprintf(cerca, sizeof cerca, "%s", v->d);
+    else { size_t n = strcspn(v->a, " "); if (n >= sizeof cerca) n = sizeof cerca - 1; memcpy(cerca, v->a, n); cerca[n] = 0; }   // il primo codice
+    if (!cerca[0]) return;
+    for (int j = 0; j < PUNTO_SEZIONI * PUNTO_VOCI; j++) {
+        const voce_punto_t *w = &punto->v[j / PUNTO_VOCI][j % PUNTO_VOCI];
+        if (!p_riga[j] || strcmp(sigla_voce(w), cerca) != 0) continue;
+        apri_voce(j, true);
+        lv_obj_scroll_to_view_recursive(p_riga[j], LV_ANIM_ON);
+        vibra(30);
+        return;
+    }
+}
+
+// Claude | Locale (02/12/2026 sera): un tocco passa all'altro, salvato nell'orologio. Blocco di LVGL gia' preso.
+static void tocco_motore(lv_event_t *e)
+{
+    (void)e;
+    motore_scelto = motore_scelto == MOTORE_LOCALE ? MOTORE_CLAUDE : MOTORE_LOCALE;
+    memoria_imposta_motore(motore_scelto);
+    if (tasto_motore_testo) lv_label_set_text(tasto_motore_testo, motore_scelto == MOTORE_LOCALE ? "Risponde: Locale" : "Risponde: Claude");
+    vibra(30);
 }
 
 static void tocco_letto_tutto(lv_event_t *e)
@@ -866,6 +960,7 @@ static void riga_punto(int s, int i)
     const voce_punto_t *v = &punto->v[s][i];
     const int k = s * PUNTO_VOCI + i;
     lv_obj_t *r = lv_obj_create(sezioni);
+    p_riga[k] = r;
     lv_obj_remove_style_all(r);
     lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_min_height(r, 44, 0);
@@ -889,21 +984,42 @@ static void riga_punto(int s, int i)
     lv_obj_remove_flag(col, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *b = scritta_punto(col, &lv_font_montserrat_18, 0xFFFFFF);
-    const char *sigla = v->c[0] ? v->c : v->g;
+    const char *sigla = sigla_voce(v);
     if (sigla[0]) lv_label_set_text_fmt(b, "%s  %s", sigla, v->b);
     else lv_label_set_text(b, v->b[0] ? v->b : "-");
-    if (v->d[0]) lv_label_set_text_fmt(scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE), "nasce da %s", v->d);
-    if (v->a[0]) lv_label_set_text_fmt(scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE), "azione %s", v->a);
+    // "nasce da F3" e "azione A1" si toccano (02/12/2026 sera): portano alla voce nominata.
+    if (v->d[0]) {
+        lv_obj_t *l = scritta_punto(col, &lv_font_montserrat_16, COLORE_RIMANDO);
+        lv_label_set_text_fmt(l, "nasce da %s", v->d);
+        lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(l, tocco_rimando, LV_EVENT_CLICKED, (void *)(intptr_t)(k * 2));
+    }
+    if (v->a[0]) {
+        lv_obj_t *l = scritta_punto(col, &lv_font_montserrat_16, COLORE_RIMANDO);
+        lv_label_set_text_fmt(l, "azione %s", v->a);
+        lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(l, tocco_rimando, LV_EVENT_CLICKED, (void *)(intptr_t)(k * 2 + 1));
+    }
+    // La scadenza di un'azione, sempre in vista come sul telefono.
+    if (v->e[0]) lv_label_set_text_fmt(scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE), "entro il %s", v->e);
     if (v->p[0]) {
         lv_obj_t *c = scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE);
         lv_label_set_text(c, v->p);
         lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
         p_voce[k] = c;
     }
+    // Rispondi su un esito (con la sua sigla, come nell'app): sta col contesto e si vede quando la voce si apre.
+    if (s == SEZ_FATTO && punto->rv && v->id[0] && v->g[0]) {
+        p_risp[k] = tasto_piccolo(col, "Rispondi", tocco_rispondi, k);
+        lv_obj_add_flag(p_risp[k], LV_OBJ_FLAG_HIDDEN);
+    }
     if (s == SEZ_FATTO && v->id[0]) tasto_piccolo(r, "Letto", tocco_letto_voce, k);
     if (s == SEZ_AZIONI && v->id[0] && v->c[0]) p_fatto[k] = tasto_piccolo(r, "Fatto", tocco_fatta, k);
-    // Le scelte pronte, sotto la domanda: una fila che va a capo, la consigliata col fondo verde.
-    if (s == SEZ_DOMANDE && v->id[0] && v->nq > 0) {
+    // Sotto una domanda le scelte pronte (una fila che va a capo, la consigliata col fondo verde) e Rispondi, che vale per una
+    // domanda aperta come "Altro..." nell'app; sotto un'azione il suo Rispondi.
+    const bool risp_domanda = s == SEZ_DOMANDE && v->id[0] && punto->rv;
+    const bool risp_azione = s == SEZ_AZIONI && v->id[0] && v->c[0] && punto->rv;
+    if ((s == SEZ_DOMANDE && v->id[0] && v->nq > 0) || risp_domanda || risp_azione) {
         const bool inviata = scelta_inviata[0] && strcmp(scelta_inviata, v->id) == 0;
         lv_obj_t *fila = lv_obj_create(sezioni);
         lv_obj_remove_style_all(fila);
@@ -914,34 +1030,40 @@ static void riga_punto(int s, int i)
         lv_obj_set_style_pad_column(fila, 8, 0);
         lv_obj_remove_flag(fila, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(fila, LV_OBJ_FLAG_SCROLLABLE);
-        for (int j = 0; j < v->nq && j < PUNTO_Q_N; j++) {
+        for (int j = 0; s == SEZ_DOMANDE && j < v->nq && j < PUNTO_Q_N; j++) {
             p_sc[k][j] = tasto_scelta(fila, v->q[j], j == v->r, k * PUNTO_Q_N + j);
             if (inviata) abilita(p_sc[k][j], false);
         }
+        if (risp_domanda || risp_azione) p_risp[k] = tasto_piccolo(fila, "Rispondi", tocco_rispondi, k);
     }
 }
 
-// Rifa le sezioni da `punto`. Col blocco di LVGL preso. AZIONI TUE si disegna solo se ha voci (come sul telefono), le altre
-// quattro sempre, col trattino se sono vuote.
+// Rifa le sezioni da `punto`. Col blocco di LVGL preso. Come sul telefono (02/12/2026 sera: "Fatto 0, In lavoro 0, In coda 0"
+// occupano spazio): una sezione vuota non si disegna, e se sono vuote tutte resta una riga sola, "Niente di nuovo.". Sopra le sezioni
+// l'ultimo messaggio dell'utente ("Tu: ..."), come nell'app; la scelta Claude | Locale si vede solo se il PC la offre.
 static void disegna_punto_bloccato(void)
 {
     lv_obj_clean(sezioni);
     memset(p_voce, 0, sizeof p_voce);
     memset(p_sc, 0, sizeof p_sc);
     memset(p_fatto, 0, sizeof p_fatto);
+    memset(p_riga, 0, sizeof p_riga);
+    memset(p_risp, 0, sizeof p_risp);
     abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->audio && punto->id[0]);
+    if (tasto_motore) visibile(tasto_motore, punto->loc);
+    if (punto->u[0]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "Tu: %s", punto->u);
+    int mostrate = 0;
     for (int s = 0; s < PUNTO_SEZIONI; s++) {
-        if (s == SEZ_AZIONI && punto->n[s] == 0 && punto->nv[s] == 0) continue;
+        if (punto->n[s] == 0 && punto->nv[s] == 0) continue;
+        mostrate++;
         lv_obj_t *t = scritta_punto(sezioni, &lv_font_montserrat_18, PUNTO_COLORI[s]);
         lv_label_set_text_fmt(t, "%s  %d", PUNTO_TITOLI[s], punto->n[s]);
         if (s == SEZ_FATTO && punto->nv[0] > 0 && punto->id[0]) tasto_piccolo(sezioni, "Letto", tocco_letto_tutto, 0);
-        if (punto->nv[s] == 0 && punto->n[s] == 0) {
-            lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "-");
-            continue;
-        }
         for (int i = 0; i < punto->nv[s]; i++) riga_punto(s, i);
         if (punto->n[s] > punto->nv[s]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "+%d", punto->n[s] - punto->nv[s]);
     }
+    if (!mostrate) lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "Niente di nuovo.");
+    aggiorna_rispondi_bloccato();
     lv_obj_scroll_to_y(assistente, 0, LV_ANIM_OFF);
 }
 
@@ -968,6 +1090,9 @@ static void punto_ricevi(const cJSON *r)
     q->quando = cJSON_IsNumber(quando) ? quando->valuedouble : 0;
     q->audio = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio"));
     q->letto = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "letto"));
+    q->rv = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "rv"));
+    q->loc = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "loc"));
+    copia(q->u, sizeof q->u, cJSON_GetObjectItemCaseSensitive(r, "u"));
     const cJSON *sez = NULL;
     cJSON_ArrayForEach(sez, cJSON_GetObjectItemCaseSensitive(r, "s")) {
         const cJSON *k = cJSON_GetObjectItemCaseSensitive(sez, "k");
@@ -983,6 +1108,7 @@ static void punto_ricevi(const cJSON *r)
             copia(v->c, sizeof v->c, cJSON_GetObjectItemCaseSensitive(x, "c"));
             copia(v->g, sizeof v->g, cJSON_GetObjectItemCaseSensitive(x, "g"));
             copia(v->d, sizeof v->d, cJSON_GetObjectItemCaseSensitive(x, "d"));
+            copia(v->e, sizeof v->e, cJSON_GetObjectItemCaseSensitive(x, "e"));
             copia(v->b, sizeof v->b, cJSON_GetObjectItemCaseSensitive(x, "b"));
             copia(v->p, sizeof v->p, cJSON_GetObjectItemCaseSensitive(x, "p"));
             // Codici delle azioni che nascono da un esito: ["A1","A2"] diventa "A1 A2".
@@ -1013,7 +1139,16 @@ static void punto_ricevi(const cJSON *r)
         for (int i = 0; i < q->nv[SEZ_DOMANDE]; i++) if (strcmp(q->v[SEZ_DOMANDE][i].id, scelta_inviata) == 0) ancora = true;
         if (!ancora) scelta_inviata[0] = 0;
     }
-    const bool uguale = !punto_mai && strcmp(punto->id, q->id) == 0 && punto->quando == q->quando && punto->letto == q->letto;
+    // La voce a cui si stava per rispondere non c'e' piu' nel messaggio (risolta dal telefono o dal PC): la risposta si annulla e la
+    // fascia lo dice, cosi' il prossimo messaggio a voce non finisce in una conversazione che non si vede piu'.
+    if (risp_id[0]) {
+        bool ancora = false;
+        for (int s = 0; s < PUNTO_SEZIONI; s++)
+            for (int i = 0; i < q->nv[s]; i++) if (strcmp(q->v[s][i].id, risp_id) == 0 && strcmp(sigla_voce(&q->v[s][i]), risp_sigla) == 0) ancora = true;
+        if (!ancora) { risp_id[0] = 0; risp_sigla[0] = 0; lv_label_set_text(etichetta_messaggio, "Risposta annullata: la voce non c'e' piu'"); aggiorna_rispondi_bloccato(); }
+    }
+    const bool uguale = !punto_mai && strcmp(punto->id, q->id) == 0 && punto->quando == q->quando && punto->letto == q->letto
+                        && punto->rv == q->rv && punto->loc == q->loc && strcmp(punto->u, q->u) == 0;
     if (!uguale) {
         punto_nuovo = punto;
         punto = q;
@@ -1418,6 +1553,17 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
     disegna_box_richieste(assistente);          // le approvazioni in cima (29/11/2026)
     crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio (29/11/2026)
+    // Claude | Locale (02/12/2026 sera): come la scelta sopra il messaggio nell'app; nascosto finche' il PC non dice `loc`.
+    tasto_motore = lv_button_create(assistente);
+    lv_obj_set_size(tasto_motore, 240, 44);
+    lv_obj_set_style_radius(tasto_motore, 22, 0);
+    lv_obj_set_style_bg_color(tasto_motore, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_add_event_cb(tasto_motore, tocco_motore, LV_EVENT_CLICKED, NULL);
+    tasto_motore_testo = lv_label_create(tasto_motore);
+    lv_label_set_text(tasto_motore_testo, motore_scelto == MOTORE_LOCALE ? "Risponde: Locale" : "Risponde: Claude");
+    lv_obj_set_style_text_font(tasto_motore_testo, &lv_font_montserrat_18, 0);
+    lv_obj_center(tasto_motore_testo);
+    lv_obj_add_flag(tasto_motore, LV_OBJ_FLAG_HIDDEN);
     // Il tasto Impostazioni non sta piu' nella lista: e' la rotella in alto a sinistra (tasto_ingranaggio, 29/11/2026).
     sezioni = lv_obj_create(assistente);
     lv_obj_remove_style_all(sezioni);
@@ -2162,9 +2308,12 @@ static bool chiedi_stato_voce(char *risposta)
     int n_file = cJSON_IsArray(f) ? cJSON_GetArraySize(f) : 0;
     char riga_file[64] = "";
     if (n_file > 0) snprintf(riga_file, sizeof riga_file, "\n\n%d file nello Scambio: aprili dal telefono", n_file);
-    snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s%s%s%s%s",
+    // Info della risposta (02/12/2026 sera, come le Info del messaggio nell'app): chi ha risposto e a che velocita'.
+    cJSON *inf = cJSON_GetObjectItemCaseSensitive(r, "info");
+    const bool con_info = cJSON_IsString(inf) && inf->valuestring[0];
+    snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s%s%s%s%s%s%s",
              cJSON_IsString(t) ? "Tu: " : "", cJSON_IsString(t) ? t->valuestring : "", cJSON_IsString(t) ? "\n\n" : "",
-             con_risposta ? ri->valuestring : nota, riga_file);
+             con_risposta ? ri->valuestring : nota, riga_file, con_info ? "\n\n" : "", con_info ? inf->valuestring : "");
     // 26/11/2026: con la risposta pronta, e se il PC la ha letta e Silenzioso e' spento, la si ascolta dall'altoparlante.
     // Quando non si ascolta, lo schermo dice perche' (prima non diceva niente, e "il PC non la manda" non si distingueva da
     // "l'altoparlante e' muto").
@@ -2349,6 +2498,20 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
         errore_voce("mic", riga); vibra(250); return false;
     }
     if ((uint32_t)n * 1000u / VOCE_HZ < VOCE_MIN_MS) { libera_posto(g); stato_voce("Troppo breve: tieni premuto BOOT mentre parli", true); return false; }
+    // A chi va questo messaggio (02/12/2026 sera, PROTOCOLLO.md del PC "Risposte e motore dal dispositivo"): la voce scelta con
+    // Rispondi (f, g; la scelta si consuma qui), altrimenti Locale se scelto e offerto dal PC (mod). Da bloccato niente: il messaggio
+    // e' quello che sblocca, e la scelta si annulla. Va solo nell'ultimo pezzo (voce.c), cosi' vale anche per l'invio da capo.
+    char extra[VOCE_EXTRA_CAP] = "";
+    bsp_display_lock(0);
+    if (sbloccato && risp_id[0]) {
+        if (risp_sigla[0]) snprintf(extra, sizeof extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
+        else snprintf(extra, sizeof extra, ",\"f\":\"%.32s\"", risp_id);
+    } else if (sbloccato && motore_scelto == MOTORE_LOCALE && punto && punto->loc) {
+        snprintf(extra, sizeof extra, ",\"mod\":\"locale\"");
+    }
+    if (risp_id[0]) { risp_id[0] = 0; risp_sigla[0] = 0; aggiorna_rispondi_bloccato(); }
+    bsp_display_unlock();
+    memcpy(giro.extra, extra, sizeof giro.extra);
     char riga[80];
     snprintf(riga, sizeof riga, "Invio %ld s di audio...%s", n / VOCE_HZ, (size_t)n >= max ? "\n(durata massima raggiunta)" : "");
     stato_voce(riga, true);
@@ -2377,7 +2540,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     if (intero) {
         if (gia_partiti > 0) ESP_LOGW(TAG, "voce: ripiego, tutto da capo dopo %u campioni partiti mentre registrava", (unsigned)gia_partiti);
         memset(risposta, 0, RISPOSTA_VOCE_CAP);
-        e = voce_spedisci(pcm, (size_t)n, risposta, RISPOSTA_VOCE_CAP);
+        e = voce_spedisci(pcm, (size_t)n, extra, risposta, RISPOSTA_VOCE_CAP);
         // Senza wifi l'audio non si perde (28/11/2026): resta nel posto e riparte appena la wifi torna (ogni tentativo la
         // aspetta gia' fino a un minuto, rete.c), per ATTESA_INVIO_MAX_MS al massimo. Intanto BOOT registra lo stesso.
         for (const uint32_t t_attesa = adesso_ms(); e == PONTE_SENZA_RETE && adesso_ms() - t_attesa < ATTESA_INVIO_MAX_MS;) {
@@ -2386,7 +2549,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
             stato_voce(attesa, false);
             vTaskDelay(pdMS_TO_TICKS(2000));
             memset(risposta, 0, RISPOSTA_VOCE_CAP);
-            e = voce_spedisci(pcm, (size_t)n, risposta, RISPOSTA_VOCE_CAP);
+            e = voce_spedisci(pcm, (size_t)n, extra, risposta, RISPOSTA_VOCE_CAP);
         }
     }
     ms_invio = adesso_ms() - t_invio;
@@ -2680,6 +2843,7 @@ void app_main(void)
     processore_avvia();
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
     velocita = memoria_velocita();
+    motore_scelto = memoria_motore();   // prima di disegnare: il tasto Claude | Locale mostra quello salvato
     consumo = memoria_consumo();
     // Le due copie del punto dell'assistente (circa 13 KB l'una), nella PSRAM. Senza, la schermata resta su "Chiedo al PC...".
     punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
