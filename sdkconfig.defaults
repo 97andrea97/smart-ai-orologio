@@ -67,3 +67,7 @@ CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 # lo schermo verde visto con 0 il 25/11 era col pacchetto difettoso, che il disegno lo metteva nella PSRAM. La riserva per il DMA
 # resta al default (32768), piu' prudente dei 4096 del firmware di fabbrica.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
+
+# Batteria (02/12/2026): gestione dell'energia di ESP-IDF, per il processore a 80 MHz a schermo spento (main.c, processore_avvia).
+# Niente sonno leggero e niente avvio automatico: la frequenza la decide main.c col suo blocco.
+CONFIG_PM_ENABLE=y

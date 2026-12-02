@@ -48,7 +48,8 @@ int memoria_modalita(void);            // MODALITA_VIBRAZIONE se non salvata
 void memoria_imposta_modalita(int m);
 // Modalita' di consumo (29/11/2026, Impostazioni): Risparmio = a schermo spento l'orologio non chiama mai il PC da solo (solo
 // quando serve: la voce, la risposta che aspetta, un aggiornamento); In ascolto = a schermo spento chiede le richieste di
-// approvazione ogni 30 s. Di partenza Risparmio (prudente per la batteria).
+// approvazione ogni 30 s. Di partenza Risparmio (prudente per la batteria). Dal 02/12/2026 Risparmio spegne anche la wifi a
+// schermo spento (main.c, ritocco).
 #define CONSUMO_RISPARMIO  0
 #define CONSUMO_IN_ASCOLTO 1
 int memoria_consumo(void);             // CONSUMO_RISPARMIO se non salvata

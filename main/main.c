@@ -42,6 +42,7 @@
 #include "telemetria.h"
 #include "wifi_schermo.h"
 #include "esp_system.h"
+#include "esp_pm.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "mbedtls/base64.h"
@@ -77,6 +78,8 @@ static lv_obj_t *tasto_modalita_testo = NULL;
 // l'orologio non chiama mai il PC da solo (solo quando serve: la voce, la risposta che sta aspettando, un aggiornamento, un
 // messaggio che l'utente stesso manda); In ascolto = a schermo spento chiede `richieste` ogni RICHIESTE_SPENTO_OGNI_MS, e una
 // richiesta nuova vibra e accende lo schermo. La scrive il compito di LVGL, la leggono ritocco e dialogo.
+// Dal 02/12/2026 Risparmio spegne anche la wifi a schermo spento, quando non c'e' lavoro (ritocco, rete_dormi): l'orologio e'
+// quasi spento finche' PWR riaccende lo schermo o BOOT registra; il processore va a 80 MHz (processore_veloce).
 static volatile int consumo = CONSUMO_RISPARMIO;
 static lv_obj_t *tasto_consumo_testo = NULL;
 // Schermata Impostazioni (29/11/2026): al posto dei tasti sparsi. Suono, Consumo, Wifi, Aggiorna, Stato, Blocca e Indietro,
@@ -2240,6 +2243,9 @@ static void orecchio(void *arg)
         const bool premuto = ora && !prima;
         prima = ora;
         if (!premuto) continue;
+        // Wifi spenta a schermo spento (02/12/2026): si riaccende subito, cosi' si collega mentre si parla. Prima di prendere
+        // la memoria per registrare: la wifi chiede memoria interna quando riparte.
+        rete_sveglia();
         // Nessun caso muto (25/11/2026): ogni pressione da' un segno, anche quando non si puo' registrare.
         if (!memoria_abbinato()) { messaggio("Voce: orologio non abbinato al PC"); vibra(250); continue; }
         registrazione_t *g = NULL;
@@ -2505,6 +2511,28 @@ static void spegni_con_pwr(void)
     errore_msg("batteria", "Spegnimento non riuscito");
 }
 
+// Processore lento a schermo spento (02/12/2026, batteria). Con la gestione dell'energia di ESP-IDF (CONFIG_PM_ENABLE) il
+// processore va a 240 MHz solo finche' `blocco_veloce` e' preso, altrimenti a 80 MHz. 80 MHz e non meno: il bus delle
+// periferiche resta a 80 MHz, quindi schermo, I2C, microfoni e wifi lavorano come prima. Niente sonno leggero (light_sleep_enable
+// false): con LVGL, microfoni e cavo seriale non e' provato. Lo prende e lo lascia solo `veglia` (un compito solo: niente gare).
+static esp_pm_lock_handle_t blocco_veloce = NULL;
+static bool veloce_preso = false;
+
+static void processore_veloce(bool si)
+{
+    if (!blocco_veloce || si == veloce_preso) return;
+    if ((si ? esp_pm_lock_acquire(blocco_veloce) : esp_pm_lock_release(blocco_veloce)) == ESP_OK) veloce_preso = si;
+}
+
+static void processore_avvia(void)
+{
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "veloce", &blocco_veloce) != ESP_OK) { blocco_veloce = NULL; return; }
+    processore_veloce(true);   // preso prima di configurare: con lo schermo acceso non c'e' mai un istante a 80 MHz
+    const esp_pm_config_t pm = { .max_freq_mhz = 240, .min_freq_mhz = 80, .light_sleep_enable = false };
+    const esp_err_t e = esp_pm_configure(&pm);
+    if (e != ESP_OK) ESP_LOGW(TAG, "processore lento non attivo: %s", esp_err_to_name(e));
+}
+
 // Veglia: tasto PWR (breve e lungo) e spegnimento dello schermo dopo un po' senza tocchi. BOOT qui non fa piu' niente: non
 // riaccende lo schermo (29/11/2026), registra `orecchio` e la fascia "Ti ascolto" accende lo schermo da sola.
 static void veglia(void *arg)
@@ -2542,7 +2570,12 @@ static void veglia(void *arg)
             ESP_LOGW(TAG, "pannello: luce accesa dalla riserva, ridisegno non segnalato");
             bsp_display_backlight_on();
         }
+        const bool acceso = !schermo_spento;
         bsp_display_unlock();
+        // Schermo acceso: la wifi si riaccende subito (02/12/2026), senza aspettare il giro di ritocco. Se e' gia' accesa non
+        // fa niente. Il processore va veloce con lo schermo acceso e mentre la voce o un aggiornamento lavorano.
+        if (acceso) rete_sveglia();
+        processore_veloce(acceso || voce_occupata || audio_in_uso || scarico_in_corso || a >= 0);
     }
 }
 
@@ -2613,6 +2646,17 @@ static void ritocco(void *arg)
             spedisci("{\"t\":\"richieste\"}");
         }
         punto_visto_controlla(t);
+        // Wifi spenta a schermo spento (02/12/2026, Risparmio): l'orologio si comporta quasi da spento finche' PWR riaccende lo
+        // schermo o BOOT registra (veglia e orecchio la riaccendono). Resta accesa finche' c'e' lavoro: la voce che aspetta la
+        // risposta, un aggiornamento, messaggi in coda, la schermata Wifi, un programma nuovo non ancora confermato dal PC.
+        // rete_dormi aspetta anche 15 s dall'ultimo scambio. In ascolto la tiene accesa, come prima.
+        rete_cura();
+        if (consumo == CONSUMO_RISPARMIO && schermo_spento && !voce_occupata && !audio_in_uso && !scarico_in_corso && ascolto_s < 0
+            && uxQueueMessagesWaiting(richieste) == 0 && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
+            rete_dormi();
+        } else if (!schermo_spento || voce_occupata || consumo == CONSUMO_IN_ASCOLTO) {
+            rete_sveglia();
+        }
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
@@ -2633,6 +2677,7 @@ void app_main(void)
     xTaskCreate(motore, "motore", 2048, NULL, 5, &compito_motore);
 
     memoria_avvia();
+    processore_avvia();
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
     velocita = memoria_velocita();
     consumo = memoria_consumo();
