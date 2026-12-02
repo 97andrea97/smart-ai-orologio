@@ -22,7 +22,12 @@
 #define RISPOSTA_AUDIO_CAP (4 * ((VOCE_PEZZO_BYTE + 2) / 3) + 512)
 // Volume dell'altoparlante per la risposta letta, da 0 a 100 (esp_codec_dev_set_out_vol). Scelta nostra da provare al
 // polso: il firmware di fabbrica parte da 60 (CODEC_DEFAULT_VOLUME, PROBABILE, non riletto qui), un po' di piu' per la strada.
+// Dal 02/12/2026 si sceglie nelle Impostazioni (tasto Volume, livelli VOLUME_LIVELLI in main.c, salvato in NVS): questo e' il
+// volume di partenza, lo stesso di prima.
 #define VOCE_VOLUME 70
+// Il volume in uso (0-100): lo scrivono l'avvio e il tasto Volume (compito di LVGL), lo legge voce_riproduci a ogni apertura
+// dell'altoparlante (voce, punto, tono di prova).
+extern volatile int voce_volume;
 // Sotto questa durata la pressione di BOOT e' per sbaglio e non parte niente.
 #define VOCE_MIN_MS 500
 
@@ -89,3 +94,6 @@ void voce_giro_chiudi(voce_giro_t *g);
 extern volatile bool voce_in_pausa;
 bool voce_riproduci(const int16_t *pcm, size_t campioni, const volatile size_t *pronti, const volatile bool *finito,
                     bool (*continua)(void));
+// Tono di prova del tasto Volume (02/12/2026): un bip breve al volume in uso, con voce_riproduci (7,2 KB nella PSRAM, liberati
+// subito). false se manca la memoria o l'altoparlante non si apre.
+bool voce_tono(bool (*continua)(void));

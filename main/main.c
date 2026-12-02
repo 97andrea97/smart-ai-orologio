@@ -82,9 +82,17 @@ static lv_obj_t *tasto_modalita_testo = NULL;
 // quasi spento finche' PWR riaccende lo schermo o BOOT registra; il processore va a 80 MHz (processore_veloce).
 static volatile int consumo = CONSUMO_RISPARMIO;
 static lv_obj_t *tasto_consumo_testo = NULL;
-// Schermata Impostazioni (29/11/2026): al posto dei tasti sparsi. Suono, Consumo, Wifi, Aggiorna, Stato, Blocca e Indietro,
-// in una lista che scorre, creata una volta e nascosta (nessun oggetto nuovo a runtime). Si apre dal tasto Impostazioni in fondo
-// alla schermata dell'assistente e si chiude da sola quando l'orologio si blocca.
+// Volume dell'altoparlante (02/12/2026, Impostazioni): un tocco passa al livello dopo in VOLUME_LIVELLI, salvato in NVS come la
+// velocita' e tenuto anche dopo un aggiornamento del firmware. Vale per ogni cosa che suona (voce_volume, voce.c). Al tocco un
+// bip di prova al volume nuovo, suonato da `parla` (prova_volume_richiesta) solo se l'altoparlante e i microfoni sono liberi e
+// non in Silenzioso. La scrive il compito di LVGL.
+static const int VOLUME_LIVELLI[VOLUME_N] = { 40, 55, 70, 85, 100 };
+static volatile int livello_volume = VOLUME_PARTENZA;
+static volatile bool prova_volume_richiesta = false;
+static lv_obj_t *tasto_volume_testo = NULL;
+// Schermata Impostazioni (29/11/2026): al posto dei tasti sparsi. Suono, Volume (02/12/2026), Consumo, Wifi, Aggiorna, Stato,
+// Blocca e Indietro, in una lista che scorre, creata una volta e nascosta (nessun oggetto nuovo a runtime). Si apre dal tasto
+// Impostazioni in fondo alla schermata dell'assistente e si chiude da sola quando l'orologio si blocca.
 static lv_obj_t *impostazioni = NULL;
 static volatile bool in_impostazioni = false;
 // Il tasto che apre le Impostazioni (29/11/2026): in alto a sinistra, piccolo, con l'icona della rotella
@@ -444,6 +452,25 @@ static void tocco_consumo(lv_event_t *e)
     memoria_imposta_consumo(k);
     lv_label_set_text_fmt(tasto_consumo_testo, "Consumo: %s", nome_consumo(k));
     if (k == CONSUMO_IN_ASCOLTO) vibra(60);
+}
+
+// "Volume: 70%" (al massimo 13 caratteri).
+static void scrivi_volume(char *testo, size_t cap, int k) { snprintf(testo, cap, "Volume: %d%%", VOLUME_LIVELLI[k]); }
+
+// Tasto del volume, nelle Impostazioni (callback di LVGL, blocco gia' preso): il livello dopo (dal massimo si torna al minimo),
+// salvato subito, come la velocita'. Una vibrazione breve e, se si puo', il bip di prova (lo suona `parla`).
+static void tocco_volume(lv_event_t *e)
+{
+    (void)e;
+    const int k = (livello_volume + 1) % VOLUME_N;
+    livello_volume = k;
+    voce_volume = VOLUME_LIVELLI[k];
+    memoria_imposta_volume(k);
+    char testo[24];
+    scrivi_volume(testo, sizeof testo, k);
+    lv_label_set_text(tasto_volume_testo, testo);
+    vibra(30);
+    if (modalita != MODALITA_SILENZIOSO) prova_volume_richiesta = true;
 }
 
 // ---- Ripeti, Pausa, Velocizza (29/11/2026) ---------------------------------------------------------------------
@@ -1530,10 +1557,11 @@ static void disegna_box_richieste(lv_obj_t *genitore)
 
 // ---- schermata Impostazioni (29/11/2026) -------------------------------------------------------------------------
 // Al posto dei tasti sparsi: la schermata dell'assistente tiene solo cio' che serve a leggere e rispondere (sezioni, richieste,
-// Ripeti/Pausa/Velocizza) piu' il tasto Impostazioni; Indietro, Suono (che stava in alto a sinistra), Consumo, Aggiorna, Wifi, Stato
-// e Blocca stanno qui. Tasti larghi 370 e alti 56 px (almeno 48). Il tasto Wifi in alto a destra resta anche fuori da qui: da
-// bloccato questa schermata non c'e', e senza wifi non si puo' sbloccare (serve il PC), quindi la rete va aggiunta da bloccato.
-// Memoria: 7 tasti con la loro scritta (14 oggetti di LVGL, nella PSRAM), creati una volta e nascosti insieme al contenitore.
+// Ripeti/Pausa/Velocizza) piu' il tasto Impostazioni; Indietro, Suono (che stava in alto a sinistra), Volume (02/12/2026), Consumo,
+// Aggiorna, Wifi, Stato e Blocca stanno qui. Tasti larghi 370 e alti 56 px (almeno 48). Il tasto Wifi in alto a destra resta
+// anche fuori da qui: da bloccato questa schermata non c'e', e senza wifi non si puo' sbloccare (serve il PC), quindi la rete va
+// aggiunta da bloccato.
+// Memoria: 8 tasti con la loro scritta (16 oggetti di LVGL, nella PSRAM), creati una volta e nascosti insieme al contenitore.
 #define IMP_TASTO_ALTEZZA 56
 
 // Callback di LVGL (blocco gia' preso).
@@ -1585,9 +1613,12 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     char testo[40];
     snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
     tasto_impostazione(impostazioni, testo, tocco_modalita, &tasto_modalita_testo);
+    scrivi_volume(testo, sizeof testo, livello_volume);
+    tasto_impostazione(impostazioni, testo, tocco_volume, &tasto_volume_testo);
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
-    tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);   // quarto: si vede senza scorrere (le righe in vista sono cinque)
+    // Quinto: si vede ancora senza scorrere (cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330).
+    tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);
     tasto_impostazione(impostazioni, "Wifi", tocco_wifi, NULL);
     tasto_impostazione(impostazioni, "Stato", tocco_stato, NULL);
     tasto_impostazione(impostazioni, "Blocca", tocco_blocca, NULL);
@@ -2640,6 +2671,9 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     return true;
 }
 
+// Il bip di prova del tasto Volume si ferma se BOOT va giu' (lo stesso filtro della lettura: il suonatore qui non gira).
+static bool continua_tono(void) { return !leggi_boot(); }
+
 static void parla(void *arg)
 {
     (void)arg;
@@ -2656,6 +2690,20 @@ static void parla(void *arg)
             if (posti[i].pieno && (!g || (int32_t)(posti[i].inizio - g->inizio) < 0)) g = &posti[i];
         }
         voce_occupata = g || segui || audio_in_uso;   // la telemetria aspetta (durante registra_e_manda resta vero)
+        // Bip di prova del tasto Volume (02/12/2026): qui, nel compito che usa l'altoparlante, quindi mai mentre una lettura suona;
+        // mai mentre si registra o c'e' un messaggio da mandare (posti pieni) o BOOT e' giu'. audio_in_uso si alza PRIMA di
+        // ricontrollare i posti: `orecchio`, che lo guarda prima di aprire i microfoni, aspetta la fine del bip (circa 300 ms).
+        if (!g && prova_volume_richiesta) {
+            prova_volume_richiesta = false;
+            voce_occupata = true;
+            audio_in_uso = true;
+            __sync_synchronize();
+            bool libero = gpio_get_level(TASTO_BOOT) != 0;
+            for (int i = 0; i < POSTI_REGISTRAZIONE; i++) if (posti[i].pieno) libero = false;
+            if (libero && !voce_tono(continua_tono)) ESP_LOGW(TAG, "bip del volume non suonato: %s", voce_errore());
+            audio_in_uso = false;
+            continue;
+        }
         // Ascolta (29/11/2026): la risposta di id_voce letta a richiesta, qui nel compito che usa l'altoparlante, mai mentre si
         // registra; stesso percorso della lettura automatica (voce_audio, suona mentre scarica), BOOT o Chiudi la fermano.
         // La voce del punto (29/11/2026): da Ripeti della schermata dell'assistente, o da sola in Volume; mai durante un messaggio.
@@ -2901,6 +2949,8 @@ void app_main(void)
     processore_avvia();
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
     velocita = memoria_velocita();
+    livello_volume = memoria_volume();   // prima di disegnare e di suonare; un aggiornamento non lo cambia (02/12/2026)
+    voce_volume = VOLUME_LIVELLI[livello_volume];
     motore_scelto = memoria_motore();   // prima di disegnare: il tasto Claude | Locale mostra quello salvato
     // Dopo ogni aggiornamento del firmware il consumo riparte da Risparmio (02/12/2026 sera, scelta dell'utente), anche se era In ascolto.
     if (memoria_versione_nuova(esp_app_get_description()->version)) memoria_imposta_consumo(CONSUMO_RISPARMIO);
