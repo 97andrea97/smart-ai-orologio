@@ -175,7 +175,9 @@ static volatile int esito_rete[MAX_RETI];
 // cieca (per le reti nascoste) si fa solo un giro su GIRO_CIECO_OGNI. Si riparte da zero a ogni collegamento, a ogni risveglio
 // (rete_sveglia) e quando cambiano le reti. L'attesa la fa scadere rete_cura(), chiamata ogni 2 s da main.c. Assoluti e cautela
 // nostra: un hotspot riacceso si trova entro mezzo minuto.
-static const uint8_t ATTESE_VUOTO_S[] = { 3, 5, 10, 20, 30 };
+// Dal 02/12/2026 pomeriggio attese brevi (erano 3, 5, 10, 20, 30 s): la wifi e' accesa solo a schermo acceso, cioe' quando
+// qualcuno guarda e aspetta; a schermo spento e' spenta (rete_dormi), quindi le attese lunghe non risparmiano piu' niente.
+static const uint8_t ATTESE_VUOTO_S[] = { 1, 2, 3, 5 };
 #define GIRO_CIECO_OGNI 4
 static volatile int giri_a_vuoto = 0;
 static volatile uint32_t scelta_dopo_ms = 0;     // 0 = nessuna scansione in attesa
@@ -185,6 +187,10 @@ static void avvia_scelta(void);
 static volatile bool dorme = false;
 static SemaphoreHandle_t interruttore = NULL;
 static volatile uint32_t ultimo_scambio_ms = 0;  // fine dell'ultimo scambio col ponte
+// Collegamento diretto (02/12/2026, "diamo priorita' a farlo funzionare bene col mio hotspot"): all'accensione e a ogni
+// risveglio la prima prova e' l'ultima rete che ha funzionato, subito, senza la scansione di tutti i canali prima (2-3 s
+// risparmiati). Se non va, si scandisce e si sceglie come prima.
+static volatile bool diretta = true;
 static volatile int in_attesa = 0;               // scambi che aspettano il collegamento (ponte_manda)
 
 // Rilegge le reti salvate tenendo, per nome, l'esito di quelle che restano.
@@ -253,6 +259,25 @@ static void aspetta_e_scegli(void)
     fase = RETE_IN_COLLEGAMENTO;
     scelta_dopo_ms = (ora_ms() + ms) | 1;   // mai 0, che vuol dire "nessuna attesa"
     ESP_LOGI(TAG, "giro %d senza collegamento: prossima scansione fra %u s", g, (unsigned)(ms / 1000));
+}
+
+// La prova diretta dell'ultima rete buona (vedi `diretta`); false se non c'e' da fare (gia' fatta, o nessuna rete buona salvata).
+static bool prova_diretta(void)
+{
+    if (!diretta) return false;
+    diretta = false;
+    if (!ultima_buona[0]) return false;
+    for (int j = 0; j < n_reti; j++) {
+        if (strcmp(reti[j].ssid, ultima_buona) != 0) continue;
+        scelta_dopo_ms = 0;
+        n_ordine = 0;   // al rifiuto si va alla scansione (evento, ramo n_ordine == 0)
+        i_ordine = 0;
+        rete_corrente = j;
+        ESP_LOGI(TAG, "provo subito l'ultima rete buona, %s", reti[j].ssid);
+        prova_rete(j);
+        return true;
+    }
+    return false;
 }
 
 // Fa partire la scansione che sceglie la rete. Se il driver non la fa partire, la prossima salvata a giro, come prima.
@@ -333,7 +358,7 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
 {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (n_reti > 0 && !pausa && !dorme) avvia_scelta();
+        if (n_reti > 0 && !pausa && !dorme && !prova_diretta()) avvia_scelta();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(eventi, BIT_COLLEGATA);
         if (dorme) { fase = RETE_SPENTA; return; }   // l'abbiamo spenta noi (rete_dormi): niente nuovi giri
@@ -357,6 +382,8 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
         if (!era_collegata && i_ordine + 1 < n_ordine) {
             rete_corrente = ordine[++i_ordine];
             prova_rete(rete_corrente);
+        } else if (!era_collegata && n_ordine == 0) {
+            avvia_scelta();   // era una prova fuori dal giro (diretta, o dopo nuove reti): si scandisce subito
         } else if (!era_collegata) {
             aspetta_e_scegli();
         } else {
@@ -463,6 +490,7 @@ bool rete_sveglia(void)
     bool ok = true;
     if (dorme) {
         giri_a_vuoto = 0;
+        diretta = true;  // al risveglio, prima l'ultima rete buona
         fase = n_reti ? RETE_IN_COLLEGAMENTO : RETE_NESSUNA_SALVATA;
         dorme = false;   // prima dello start: l'evento di partenza fa partire la scelta della rete
         const esp_err_t e = esp_wifi_start();
