@@ -54,6 +54,10 @@ void memoria_imposta_modalita(int m);
 #define CONSUMO_IN_ASCOLTO 1
 int memoria_consumo(void);             // CONSUMO_RISPARMIO se non salvata
 void memoria_imposta_consumo(int m);
+// Firmware nuovo (02/12/2026 sera, scelta dell'utente: "preferisco risparmio e dev'essere sempre il default quando aggiorniamo"):
+// true se `versione` e' diversa dall'ultima salvata (anche la prima volta), e la salva. All'avvio, se e' vera, il consumo torna
+// Risparmio anche se prima era In ascolto (main.c, app_main).
+bool memoria_versione_nuova(const char *versione);
 // Velocita' della voce letta (29/11/2026, tasto Velocizza): un indice in 1, 1,25, 1,5, 2 (main.c VELOCITA_PC). L'accelera il PC
 // (voce_audio con "v"), senza alzare il tono.
 #define VELOCITA_N 4

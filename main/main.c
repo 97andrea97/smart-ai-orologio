@@ -2843,6 +2843,8 @@ void app_main(void)
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
     velocita = memoria_velocita();
     motore_scelto = memoria_motore();   // prima di disegnare: il tasto Claude | Locale mostra quello salvato
+    // Dopo ogni aggiornamento del firmware il consumo riparte da Risparmio (02/12/2026 sera, scelta dell'utente), anche se era In ascolto.
+    if (memoria_versione_nuova(esp_app_get_description()->version)) memoria_imposta_consumo(CONSUMO_RISPARMIO);
     consumo = memoria_consumo();
     // Le due copie del punto dell'assistente (circa 13 KB l'una), nella PSRAM. Senza, la schermata resta su "Chiedo al PC...".
     punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
