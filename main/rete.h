@@ -80,6 +80,6 @@ bool rete_dormi(void);
 bool rete_sveglia(void);
 bool rete_dorme(void);
 // Da chiamare ogni paio di secondi (main.c, ritocco): fa partire la scansione diradata quando la sua attesa e' finita.
-// Dopo un giro senza collegamento (hotspot spento) la scansione dopo aspetta 3, 5, 10, 20, poi 30 s: prima ripartiva subito,
+// Dopo un giro senza collegamento (hotspot spento) la scansione dopo aspetta 1, 2, 3, poi 5 s (dal 02/12/2026, wifi accesa solo a schermo acceso; prima 3, 5, 10, 20, 30): prima ripartiva subito,
 // con la radio sempre accesa. Un messaggio da mandare la fa partire subito.
 void rete_cura(void);
