@@ -2501,17 +2501,16 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     // A chi va questo messaggio (02/12/2026 sera, PROTOCOLLO.md del PC "Risposte e motore dal dispositivo"): la voce scelta con
     // Rispondi (f, g; la scelta si consuma qui), altrimenti Locale se scelto e offerto dal PC (mod). Da bloccato niente: il messaggio
     // e' quello che sblocca, e la scelta si annulla. Va solo nell'ultimo pezzo (voce.c), cosi' vale anche per l'invio da capo.
-    char extra[VOCE_EXTRA_CAP] = "";
+    giro.extra[0] = 0;
     bsp_display_lock(0);
     if (sbloccato && risp_id[0]) {
-        if (risp_sigla[0]) snprintf(extra, sizeof extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
-        else snprintf(extra, sizeof extra, ",\"f\":\"%.32s\"", risp_id);
+        if (risp_sigla[0]) snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
+        else snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\"", risp_id);
     } else if (sbloccato && motore_scelto == MOTORE_LOCALE && punto && punto->loc) {
-        snprintf(extra, sizeof extra, ",\"mod\":\"locale\"");
+        snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"locale\"");
     }
     if (risp_id[0]) { risp_id[0] = 0; risp_sigla[0] = 0; aggiorna_rispondi_bloccato(); }
     bsp_display_unlock();
-    memcpy(giro.extra, extra, sizeof giro.extra);
     char riga[80];
     snprintf(riga, sizeof riga, "Invio %ld s di audio...%s", n / VOCE_HZ, (size_t)n >= max ? "\n(durata massima raggiunta)" : "");
     stato_voce(riga, true);
@@ -2540,7 +2539,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     if (intero) {
         if (gia_partiti > 0) ESP_LOGW(TAG, "voce: ripiego, tutto da capo dopo %u campioni partiti mentre registrava", (unsigned)gia_partiti);
         memset(risposta, 0, RISPOSTA_VOCE_CAP);
-        e = voce_spedisci(pcm, (size_t)n, extra, risposta, RISPOSTA_VOCE_CAP);
+        e = voce_spedisci(pcm, (size_t)n, giro.extra, risposta, RISPOSTA_VOCE_CAP);
         // Senza wifi l'audio non si perde (28/11/2026): resta nel posto e riparte appena la wifi torna (ogni tentativo la
         // aspetta gia' fino a un minuto, rete.c), per ATTESA_INVIO_MAX_MS al massimo. Intanto BOOT registra lo stesso.
         for (const uint32_t t_attesa = adesso_ms(); e == PONTE_SENZA_RETE && adesso_ms() - t_attesa < ATTESA_INVIO_MAX_MS;) {
@@ -2549,7 +2548,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
             stato_voce(attesa, false);
             vTaskDelay(pdMS_TO_TICKS(2000));
             memset(risposta, 0, RISPOSTA_VOCE_CAP);
-            e = voce_spedisci(pcm, (size_t)n, extra, risposta, RISPOSTA_VOCE_CAP);
+            e = voce_spedisci(pcm, (size_t)n, giro.extra, risposta, RISPOSTA_VOCE_CAP);
         }
     }
     ms_invio = adesso_ms() - t_invio;
