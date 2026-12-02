@@ -73,7 +73,7 @@ void ponte_pulisci(void);
 void rete_veloce(bool si);
 
 // Wifi spenta a schermo spento (02/12/2026, consumo Risparmio). rete_dormi la spegne del tutto (esp_wifi_stop) se nessuno
-// scambio e' in corso, l'ultimo e' finito da almeno 15 s e la schermata Wifi e' chiusa; false se non si puo' adesso.
+// scambio e' in corso, l'ultimo e' finito da almeno 3 s e la schermata Wifi e' chiusa; false se non si puo' adesso.
 // rete_sveglia la riaccende (la chiamano lo schermo che si accende, BOOT e ogni scambio col ponte); false se non riesce, e si
 // riprova alla chiamata dopo. Spenta, rete_fase() dice RETE_SPENTA.
 bool rete_dormi(void);

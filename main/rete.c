@@ -423,8 +423,9 @@ void rete_avvia(void)
 // premo PWR o mando un vocale vede se ci sono aggiornamenti". La wifi collegata, anche col suo risparmio (WIFI_PS_MIN_MODEM),
 // riceve i beacon dell'hotspot di continuo; spenta (esp_wifi_stop) la radio non consuma. Chi decide quando e' main.c.
 // QUIETE_MS: dopo uno scambio col ponte la wifi resta accesa ancora un po', perche' spesso ne segue un altro (punto, visto,
-// richieste). Assoluto e cautela nostra.
-#define QUIETE_MS 15000
+// richieste). Assoluto e cautela nostra. 3 s dal 02/12/2026 (erano 15): wifi legata allo schermo, PWR che spegne lo schermo
+// spegne la wifi al giro dopo (main.c, ritocco ogni 2 s); resta accesa solo per una risposta a voce che si sta aspettando.
+#define QUIETE_MS 3000
 
 bool rete_dormi(void)
 {
