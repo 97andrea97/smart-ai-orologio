@@ -43,7 +43,7 @@
 #define STACCO_MS           600
 #define AGGIORNA_SALVATE_MS 1000   // l'elenco delle salvate si ridisegna solo se un esito e' cambiato
 
-typedef enum { AZ_NIENTE, AZ_CERCA, AZ_CHIUDI, AZ_RETE, AZ_SALVA, AZ_ANNULLA, AZ_RIPROVA, AZ_ELENCO, AZ_SOSTITUISCI, AZ_SALVATA } azione_t;
+typedef enum { AZ_NIENTE, AZ_CERCA, AZ_CHIUDI, AZ_RETE, AZ_SALVA, AZ_ANNULLA, AZ_RIPROVA, AZ_ELENCO, AZ_SOSTITUISCI, AZ_SALVATA, AZ_PASSWORD } azione_t;
 typedef enum { SC_FERMA, SC_DA_AVVIARE, SC_IN_CORSO } scansione_t;
 typedef enum { ESITO_IN_CORSO, ESITO_OK, ESITO_NO } esito_t;
 
@@ -455,8 +455,11 @@ static void vista_esito(esito_t e, const char *testo)
         tasto("Elenco", AZ_ELENCO, LV_ALIGN_BOTTOM_LEFT, 15, -14, 180, 60);
         tasto("Indietro", AZ_CHIUDI, LV_ALIGN_BOTTOM_RIGHT, -15, -14, 180, 60);
     } else {
-        tasto("Riprova", AZ_RIPROVA, LV_ALIGN_BOTTOM_LEFT, 15, -14, 180, 60);
-        tasto("Elenco", AZ_ELENCO, LV_ALIGN_BOTTOM_RIGHT, -15, -14, 180, 60);
+        // 02/12/2026 ("e' scomodissimo che mi richieda la password ogni volta anziche' ricordarla"): Riprova usa la password
+        // salvata; per cambiarla c'e' Password.
+        tasto("Riprova", AZ_RIPROVA, LV_ALIGN_BOTTOM_LEFT, 10, -14, 124, 60);
+        tasto("Password", AZ_PASSWORD, LV_ALIGN_BOTTOM_MID, 0, -14, 124, 60);
+        tasto("Elenco", AZ_ELENCO, LV_ALIGN_BOTTOM_RIGHT, -10, -14, 124, 60);
     }
 }
 
@@ -486,6 +489,21 @@ static void scegli_salvata(int i)
     char testo[96];
     snprintf(testo, sizeof testo, "Provo %s...", d->scelta);
     vista_esito(ESITO_IN_CORSO, testo);
+}
+
+// La rete scelta (d->scelta) e' gia' salvata? Allora si prova con la sua password, senza chiederla (02/12/2026). true se e'
+// partita la prova.
+static bool prova_se_salvata(void)
+{
+    d->n_vs = rete_salvate(d->vs, MAX_RETI);
+    for (int i = 0; i < d->n_vs; i++) {
+        if (strcmp(d->vs[i].ssid, d->scelta) != 0) continue;
+        const bool da = d->da_salvate;
+        scegli_salvata(i);
+        d->da_salvate = da;   // "Elenco" torna dove si era
+        return true;
+    }
+    return false;
 }
 
 static void prova(void)
@@ -611,11 +629,12 @@ static void passo(lv_timer_t *t)
             memcpy(d->scelta, d->trovate[indice].ssid, sizeof d->scelta);
             d->scelta_aperta = d->trovate[indice].aperta;
             if (d->scelta_aperta) salva();   // rete aperta: si salva senza password
-            else vista_password(NULL);
+            else if (!prova_se_salvata()) vista_password(NULL);   // gia' salvata: niente password da riscrivere
             break;
         case AZ_SALVA: salva(); break;
         case AZ_ANNULLA: cancella_segreto(); if (d->da_salvate) vista_salvate(); else vista_elenco(false); break;
-        case AZ_RIPROVA: rete_pausa(true); vista_password(NULL); break;
+        case AZ_RIPROVA: if (!prova_se_salvata()) { rete_pausa(true); vista_password(NULL); } break;
+        case AZ_PASSWORD: rete_pausa(true); vista_password(NULL); break;
         case AZ_ELENCO: if (d->da_salvate) vista_salvate(); else { rete_pausa(true); vista_elenco(true); } break;
         case AZ_SOSTITUISCI:
             if (indice < 0 || indice >= d->n_salvate) break;
