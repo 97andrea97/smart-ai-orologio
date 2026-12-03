@@ -172,7 +172,7 @@ static int batt_percento = -1;
 // un messaggio del PC si scrivono sullo schermo spento e si vedono alla prossima accensione. Due eccezioni volute: la fascia
 // "Ti ascolto" mentre BOOT registra (serve a sapere da quanto ascolta) e una richiesta di approvazione NUOVA (altrimenti chi
 // porta l'orologio non sa che deve guardare).
-#define SCHERMO_SPENTO_DOPO_MS 30000   // 30 s, scelta del 25/11/2026 (15 s era troppo poco)
+#define SCHERMO_SPENTO_DOPO_MS 60000   // 60 s, scelta del 03/12/2026 (erano 30 s dal 25/11/2026; 15 s era troppo poco)
 #define VEGLIA_PASSO_MS        200
 #define TASTO_BOOT             GPIO_NUM_0
 static volatile bool schermo_spento = false;
@@ -620,7 +620,7 @@ static void azzera_gesto(void)
 
 // Callback di LVGL sulla griglia (blocco gia' preso): il dito accende i punti che attraversa; al rilascio, se i punti sono
 // abbastanza, il gesto parte per il PC e il disegno si cancella subito (chi guarda non lo vede restare). Un gesto troppo corto
-// non parte e dice solo "Errore, ripetere" (niente spiegazioni sulla regola, come per ogni rifiuto: 29/11/2026).
+// non parte e dice solo "Errore PIN" (niente spiegazioni sulla regola, come per ogni rifiuto: 29/11/2026).
 static void gesto_evento(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
@@ -665,7 +665,7 @@ static void gesto_evento(lv_event_t *e)
             if (!spedisci(json)) lv_label_set_text(etichetta_messaggio, "Errore, ripetere");
             memset(json, 0, sizeof json);
         } else if (n_gesto > 0) {
-            lv_label_set_text(etichetta_messaggio, "Errore, ripetere");
+            lv_label_set_text(etichetta_messaggio, "Errore PIN");
         }
         azzera_gesto();
     }
@@ -1903,10 +1903,10 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 
     if (strstr(inviato, "\"sblocca\"")) {
         // Il gesto (29/11/2026, accanto alla frase): come lo sblocco con la frase vale fino a `scade` (letta qui sopra), e la
-        // schermata dell'assistente si mostra subito. Un gesto sbagliato dice solo "Errore, ripetere" (niente tentativi rimasti,
+        // schermata dell'assistente si mostra subito. Un gesto sbagliato dice solo "Errore PIN" (niente tentativi rimasti,
         // niente spiegazioni: scelta del 29/11/2026); tre errori di fila, fra gesti e frasi, scollegano l'orologio.
         if (ok) { sblocco_riuscito(); messaggio("Sbloccato"); vibra_due(); }
-        else if (strcmp(motivo, "pin_errato") == 0) { errore_msg("sblocca", "Errore, ripetere"); vibra(250); }
+        else if (strcmp(motivo, "pin_errato") == 0) { errore_msg("sblocca", "Errore PIN"); vibra(250); }
         else if (strcmp(motivo, "scollegato") == 0) { errore_msg("sblocca", "Orologio scollegato: va riabbinato col cavo"); vibra(250); }
         else { snprintf(riga, sizeof riga, "Il PC dice: %.60s", motivo); errore_msg("sblocca", riga); vibra(250); }
     } else if (strstr(inviato, "\"aggiorna\"")) {
@@ -2347,7 +2347,7 @@ static bool chiedi_stato_voce(char *risposta)
         // La fascia accorcia con "..." un testo troppo lungo (stato_voce); la copia e' fatta prima di cJSON_Delete. Poi la
         // schermata si aggiorna subito: da bloccato compare la griglia.
         stato_voce(via ? "Orologio scollegato: va riabbinato col cavo"
-                       : cJSON_IsString(nota_pc) && nota_pc->valuestring[0] ? nota_pc->valuestring : "Errore, ripetere", true);
+                       : cJSON_IsString(nota_pc) && nota_pc->valuestring[0] ? nota_pc->valuestring : "Errore PIN", true);
         cambiato_dal_cavo();
         telemetria_errore("sblocco", via ? "scollegato" : "rifiutato");   // solo l'esito, mai cio' che e' stato detto
         vibra(250);
