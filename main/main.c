@@ -749,10 +749,12 @@ static lv_obj_t *bottone(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb
 typedef struct { char id[33]; char c[8]; char g[8]; char d[8]; char a[24]; char e[12]; char b[PUNTO_B]; char p[PUNTO_P]; char q[PUNTO_Q_N][PUNTO_Q]; int8_t nq, r; } voce_punto_t;
 // rv: il PC lega una risposta a voce alla voce toccata (tasti Rispondi); loc: il PC ha il modello locale (scelta Claude | Locale);
 // u: l'ultimo messaggio dell'utente (PROTOCOLLO.md del PC, "Risposte e motore dal dispositivo"). Un PC di prima non li manda.
+// cl (03/12/2026): i modelli a consumo che il PC offre, un bit per MOTORE_SCALEWAY e MOTORE_CLAUDE_API.
 typedef struct {
     char id[33];
     double quando;
     bool audio, letto, rv, loc;
+    uint8_t cl;
     char u[PUNTO_U];
     int n[PUNTO_SEZIONI], nv[PUNTO_SEZIONI];   // voci in tutto, voci arrivate
     voce_punto_t v[PUNTO_SEZIONI][PUNTO_VOCI];
@@ -773,10 +775,33 @@ static lv_obj_t *p_risp[PUNTO_SEZIONI * PUNTO_VOCI];            // il tasto Risp
 // Rispondi a voce (02/12/2026 sera, come Rispondi nell'app): il prossimo messaggio registrato con BOOT va alla conversazione della
 // voce toccata (id del messaggio e sigla). Si scrivono col blocco di LVGL; li legge e li svuota `parla` quando manda la voce.
 static char risp_id[33], risp_sigla[8];
-// Claude o Locale per i messaggi nuovi (memoria.h, MOTORE_*), come la scelta sopra il messaggio nell'app: il tasto c'e' solo se il
-// PC offre il modello locale (punto->loc). La scrive il compito di LVGL, la legge `parla`.
+// Chi risponde ai messaggi nuovi (memoria.h, MOTORE_*), come la scelta sopra il messaggio nell'app. Dal 03/12/2026 il tasto
+// sta nelle Impostazioni e passa fra Claude, Locale, Scaleway e Claude API, quelli che il PC offre (punto->loc, punto->cl); c'e' solo
+// se il PC ne offre almeno uno oltre a Claude. La scrive il compito di LVGL, la legge `parla`.
 static volatile int motore_scelto = MOTORE_CLAUDE;
 static lv_obj_t *tasto_motore = NULL, *tasto_motore_testo = NULL;
+static const char *const MOTORE_NOMI[MOTORE_N] = { "Claude", "Locale", "Scaleway", "Claude API" };
+static const char *const MOTORE_MOD[MOTORE_N] = { "claude", "locale", "scaleway", "claude-api" };   // il campo `mod` per il PC
+
+// Il PC offre questo motore? Claude sempre. Col blocco di LVGL (legge `punto`).
+static bool motore_offerto(int m)
+{
+    if (m == MOTORE_CLAUDE) return true;
+    if (!punto || m < 0 || m >= MOTORE_N) return false;
+    return m == MOTORE_LOCALE ? punto->loc : ((punto->cl >> m) & 1) != 0;
+}
+
+// Il motore che risponde davvero: quello scelto se il PC lo offre, altrimenti Claude. Col blocco di LVGL.
+static int motore_effettivo(void)
+{
+    const int m = motore_scelto;
+    return motore_offerto(m) ? m : MOTORE_CLAUDE;
+}
+
+static void scrivi_motore_bloccato(void)
+{
+    if (tasto_motore_testo) lv_label_set_text_fmt(tasto_motore_testo, "Risponde: %s", MOTORE_NOMI[motore_effettivo()]);
+}
 static char scelta_inviata[33];                       // la domanda a cui si e' appena risposto: finche' c'e' nel messaggio i suoi tasti restano spenti (col blocco di LVGL)
 static uint32_t punto_chiesto_ms = 0;                 // solo `ritocco`
 static uint32_t richieste_chieste_ms = 0;             // solo `ritocco`: l'ultima volta che ha chiesto le richieste (schermo acceso o spento)
@@ -906,13 +931,20 @@ static void tocco_rimando(lv_event_t *e)
     }
 }
 
-// Claude | Locale (02/12/2026 sera): un tocco passa all'altro, salvato nell'orologio. Blocco di LVGL gia' preso.
+// Risponde (02/12/2026 sera; dal 03/12/2026 fra tutti quelli che il PC offre): un tocco passa al prossimo offerto, salvato
+// nell'orologio. Blocco di LVGL gia' preso.
 static void tocco_motore(lv_event_t *e)
 {
     (void)e;
-    motore_scelto = motore_scelto == MOTORE_LOCALE ? MOTORE_CLAUDE : MOTORE_LOCALE;
-    memoria_imposta_motore(motore_scelto);
-    if (tasto_motore_testo) lv_label_set_text(tasto_motore_testo, motore_scelto == MOTORE_LOCALE ? "Risponde: Locale" : "Risponde: Claude");
+    const int ora = motore_effettivo();
+    int prossimo = MOTORE_CLAUDE;
+    for (int i = 1; i < MOTORE_N; i++) {
+        const int m = (ora + i) % MOTORE_N;
+        if (motore_offerto(m)) { prossimo = m; break; }
+    }
+    motore_scelto = prossimo;
+    memoria_imposta_motore(prossimo);
+    scrivi_motore_bloccato();
     vibra(30);
 }
 
@@ -1170,7 +1202,8 @@ static void disegna_punto_bloccato(void)
     memset(p_riga, 0, sizeof p_riga);
     memset(p_risp, 0, sizeof p_risp);
     abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->audio && punto->id[0]);
-    if (tasto_motore) visibile(tasto_motore, punto->loc);
+    if (tasto_motore) visibile(tasto_motore, punto->loc || punto->cl);   // nelle Impostazioni (03/12/2026)
+    scrivi_motore_bloccato();
     if (punto->u[0]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "Tu: %s", punto->u);
     int mostrate = 0;
     for (int s = 0; s < PUNTO_SEZIONI; s++) {
@@ -1233,6 +1266,12 @@ static void punto_ricevi(const cJSON *r)
     q->letto = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "letto"));
     q->rv = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "rv"));
     q->loc = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "loc"));
+    const cJSON *nuvola = NULL;   // cl (03/12/2026): i nomi che non conosce non contano
+    cJSON_ArrayForEach(nuvola, cJSON_GetObjectItemCaseSensitive(r, "cl")) {
+        if (!cJSON_IsString(nuvola)) continue;
+        for (int m = MOTORE_SCALEWAY; m < MOTORE_N; m++)
+            if (strcmp(nuvola->valuestring, MOTORE_MOD[m]) == 0) q->cl |= (uint8_t)(1u << m);
+    }
     copia(q->u, sizeof q->u, cJSON_GetObjectItemCaseSensitive(r, "u"));
     const cJSON *sez = NULL;
     cJSON_ArrayForEach(sez, cJSON_GetObjectItemCaseSensitive(r, "s")) {
@@ -1676,13 +1715,18 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     lv_obj_set_scroll_dir(impostazioni, LV_DIR_VER);
     tasto_impostazione(impostazioni, "Indietro", tocco_impostazioni_indietro, NULL);
     char testo[40];
+    // Risponde (03/12/2026; prima era un tasto grande sotto il messaggio): secondo, nascosto finche' il PC non offre un motore
+    // oltre a Claude (disegna_punto_bloccato). Con lui Aggiorna diventa il sesto e si raggiunge scorrendo.
+    snprintf(testo, sizeof testo, "Risponde: %s", MOTORE_NOMI[motore_scelto]);
+    tasto_motore = tasto_impostazione(impostazioni, testo, tocco_motore, &tasto_motore_testo);
+    lv_obj_add_flag(tasto_motore, LV_OBJ_FLAG_HIDDEN);
     snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
     tasto_impostazione(impostazioni, testo, tocco_modalita, &tasto_modalita_testo);
     scrivi_volume(testo, sizeof testo, livello_volume);
     tasto_impostazione(impostazioni, testo, tocco_volume, &tasto_volume_testo);
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
-    // Quinto: si vede ancora senza scorrere (cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330).
+    // Quinto senza Risponde, sesto con: cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330, il sesto si raggiunge scorrendo.
     tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);
     tasto_impostazione(impostazioni, "Wifi", tocco_wifi, NULL);
     tasto_impostazione(impostazioni, "Stato", tocco_stato, NULL);
@@ -1706,17 +1750,7 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
     disegna_box_richieste(assistente);          // le approvazioni in cima (29/11/2026)
     crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio (29/11/2026)
-    // Claude | Locale (02/12/2026 sera): come la scelta sopra il messaggio nell'app; nascosto finche' il PC non dice `loc`.
-    tasto_motore = lv_button_create(assistente);
-    lv_obj_set_size(tasto_motore, 240, 44);
-    lv_obj_set_style_radius(tasto_motore, 22, 0);
-    lv_obj_set_style_bg_color(tasto_motore, lv_color_hex(0x1E4B5E), 0);
-    lv_obj_add_event_cb(tasto_motore, tocco_motore, LV_EVENT_CLICKED, NULL);
-    tasto_motore_testo = lv_label_create(tasto_motore);
-    lv_label_set_text(tasto_motore_testo, motore_scelto == MOTORE_LOCALE ? "Risponde: Locale" : "Risponde: Claude");
-    lv_obj_set_style_text_font(tasto_motore_testo, &lv_font_montserrat_18, 0);
-    lv_obj_center(tasto_motore_testo);
-    lv_obj_add_flag(tasto_motore, LV_OBJ_FLAG_HIDDEN);
+    // Il tasto Risponde (Claude | Locale) stava qui fino al 03/12/2026: ora e' nelle Impostazioni (disegna_impostazioni).
     // Il tasto Impostazioni non sta piu' nella lista: e' la rotella in alto a sinistra (tasto_ingranaggio, 29/11/2026).
     sezioni = lv_obj_create(assistente);
     lv_obj_remove_style_all(sezioni);
@@ -2694,8 +2728,8 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     if (sbloccato && risp_id[0]) {
         if (risp_sigla[0]) snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
         else snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\"", risp_id);
-    } else if (sbloccato && motore_scelto == MOTORE_LOCALE && punto && punto->loc) {
-        snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"locale\"");
+    } else if (sbloccato && motore_effettivo() != MOTORE_CLAUDE) {   // Locale, Scaleway o Claude API, se il PC lo offre (03/12/2026)
+        snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"%s\"", MOTORE_MOD[motore_effettivo()]);
     }
     if (risp_id[0]) { risp_id[0] = 0; risp_sigla[0] = 0; aggiorna_rispondi_bloccato(); }
     bsp_display_unlock();
