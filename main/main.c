@@ -98,6 +98,8 @@ static volatile bool in_impostazioni = false;
 // Il tasto che apre le Impostazioni (29/11/2026): in alto a sinistra, piccolo, con l'icona della rotella
 // (LV_SYMBOL_SETTINGS dei caratteri Montserrat di LVGL) al posto della scritta in mezzo alla lista. Solo da sbloccato.
 static lv_obj_t *tasto_ingranaggio = NULL;
+// Tasto veloce della voce, accanto alla rotella (03/12/2026): qui in alto perche' aggiorna_bloccato lo usa prima di tocco_silenzio.
+static lv_obj_t *tasto_silenzio = NULL, *icona_silenzio = NULL;
 // Ripeti, Pausa, Velocizza (29/11/2026): sempre sotto il messaggio, nella schermata dell'assistente e nel pannello della risposta.
 // `leggendo`: una lettura e' in corso (scarico o suono), lo scrive `parla`; `pausa_dal`: da quando e' in pausa (0 = no);
 // `velocita`: indice in VELOCITA_PC, salvato in NVS, vale dalla prossima lettura.
@@ -923,7 +925,6 @@ static void tocco_motore(lv_event_t *e)
 static volatile bool voce_silenziata = false;
 static volatile bool silenzio_attesa = false;   // un tocco e' partito e la sua risposta non e' arrivata: un `sil` piu' vecchio non conta
 static volatile bool silenzio_prima = false;    // lo stato di prima del tocco, a cui si torna in errore
-static lv_obj_t *tasto_silenzio = NULL, *icona_silenzio = NULL;
 
 // L'icona dallo stato. Col blocco di LVGL preso.
 static void silenzio_icona_bloccato(void)
