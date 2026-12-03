@@ -264,6 +264,7 @@ static void aggiorna_bloccato(void)
     if (assistente) visibile(assistente, abbinato && sbloccato && !in_impostazioni);
     if (impostazioni) visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
     if (tasto_ingranaggio) visibile(tasto_ingranaggio, abbinato && sbloccato && !in_impostazioni);   // dentro c'e' Indietro
+    if (tasto_silenzio) visibile(tasto_silenzio, abbinato && sbloccato && !in_impostazioni);         // come la rotella
     if (griglia) visibile(griglia, abbinato && !sbloccato);   // il gesto serve solo da bloccato (e da abbinato)
     if (pannello_voce && !(abbinato && sbloccato)) visibile(pannello_voce, false);
 }
@@ -913,6 +914,66 @@ static void tocco_motore(lv_event_t *e)
     vibra(30);
 }
 
+// Tasto veloce della voce (scelta del 03/12/2026): un altoparlante in alto, accanto alla rotella delle Impostazioni, che zittisce
+// o riattiva la voce dell'AI su TUTTO il PC (telefono, PC, orologio e Watcher insieme). Lo stato sta sul PC: `sil` (0 voce, 1
+// silenzioso) arriva a ogni risposta a "punto"; un tocco manda {"t":"silenzioso","v":0|1}. L'icona cambia subito (ottimista), poi si
+// allinea al `sil` della risposta; in errore torna com'era. Con sil=1 niente lettura da sola (punto_ricevi e parla); Ripeti, che si
+// preme apposta, resta. La modalita' del suono nelle Impostazioni non cambia: il tasto e' in piu'. Se `sil` manca (PC vecchio)
+// l'icona resta com'era. Lo stato lo scrivono il compito di LVGL e il dialogo, lo legge anche `parla`: volatile.
+static volatile bool voce_silenziata = false;
+static volatile bool silenzio_attesa = false;   // un tocco e' partito e la sua risposta non e' arrivata: un `sil` piu' vecchio non conta
+static volatile bool silenzio_prima = false;    // lo stato di prima del tocco, a cui si torna in errore
+static lv_obj_t *tasto_silenzio = NULL, *icona_silenzio = NULL;
+
+// L'icona dallo stato. Col blocco di LVGL preso.
+static void silenzio_icona_bloccato(void)
+{
+    if (!icona_silenzio) return;
+    lv_label_set_text(icona_silenzio, voce_silenziata ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+    lv_obj_set_style_text_color(icona_silenzio, voce_silenziata ? lv_color_hex(COLORE_TENUE) : lv_color_white(), 0);
+}
+
+// Dal dialogo (blocco di LVGL non preso): nuovo stato e icona; `chiudi_attesa` chiude l'attesa del tocco.
+static void silenzio_imposta(bool si, bool chiudi_attesa)
+{
+    voce_silenziata = si;
+    if (chiudi_attesa) silenzio_attesa = false;
+    bsp_display_lock(0);
+    silenzio_icona_bloccato();
+    bsp_display_unlock();
+}
+
+// Callback di LVGL (blocco gia' preso): il contrario dello stato di ora, subito sull'icona. Un secondo tocco prima della risposta
+// del PC non conta (due messaggi in volo darebbero uno stato incerto).
+static void tocco_silenzio(lv_event_t *e)
+{
+    (void)e;
+    if (silenzio_attesa) return;
+    const bool nuovo = !voce_silenziata;
+    char json[40];
+    snprintf(json, sizeof json, "{\"t\":\"silenzioso\",\"v\":%d}", nuovo ? 1 : 0);
+    silenzio_prima = voce_silenziata;
+    silenzio_attesa = true;
+    if (!spedisci(json)) {   // coda piena: niente cambia
+        silenzio_attesa = false;
+        lv_label_set_text(etichetta_messaggio, "Voce: coda piena, riprova");
+        vibra(250);
+        return;
+    }
+    voce_silenziata = nuovo;
+    silenzio_icona_bloccato();
+    vibra(30);
+}
+
+// `sil` di una risposta a "punto" (dal dialogo). Un valore che non e' un numero non conta; durante un tocco si aspetta la sua risposta.
+static void silenzio_leggi(const cJSON *r)
+{
+    const cJSON *x = cJSON_GetObjectItemCaseSensitive(r, "sil");
+    if (!cJSON_IsNumber(x) || silenzio_attesa) return;
+    const bool si = x->valueint != 0;
+    if (si != voce_silenziata) silenzio_imposta(si, false);
+}
+
 static void tocco_letto_tutto(lv_event_t *e)
 {
     (void)e;
@@ -1160,6 +1221,7 @@ static void scelta_riaccendi(void)
 // annuncia (quella risposta si e' appena sentita o vista) e l'id conta come gia' annunciato.
 static void punto_ricevi(const cJSON *r)
 {
+    silenzio_leggi(r);   // lo stato della voce vale anche se il punto non cambia (scelta del 03/12/2026)
     if (!punto || !punto_nuovo) return;
     punto_t *q = punto_nuovo;
     memset(q, 0, sizeof *q);
@@ -1245,9 +1307,11 @@ static void punto_ricevi(const cJSON *r)
     if (!punto->id[0] || !punto->audio || punto->letto || strcmp(punto->id, punto_annunciato) == 0) return;
     snprintf(punto_annunciato, sizeof punto_annunciato, "%s", punto->id);
     if (pannello_aperto) return;
-    if (modalita == MODALITA_VOLUME) {
+    if (modalita == MODALITA_VOLUME && !voce_silenziata) {
         snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
         punto_ascolta_richiesta = true;
+    } else if (modalita == MODALITA_VOLUME) {
+        vibra(90);   // voce silenziata dal tasto: avvisa solo la vibrazione
     } else if (modalita == MODALITA_VIBRAZIONE) {
         vibra(90);
     }
@@ -1696,6 +1760,21 @@ static void disegna(void)
     lv_obj_center(ingranaggio);
     lv_obj_add_flag(tasto_ingranaggio, LV_OBJ_FLAG_HIDDEN);
 
+    // Tasto veloce della voce (03/12/2026): subito a destra della rotella, alto come lei, largo 50 px (l'area di tocco e' tutto il
+    // tasto: 50 x 46, sopra i 44 px). Sta fra la rotella (x 10-66) e l'ora (da circa x 140) senza coprire niente. Altoparlante con
+    // l'onda quando la voce c'e', barrato quando e' silenziata. Nascosto come la rotella (aggiorna_bloccato).
+    tasto_silenzio = lv_button_create(schermo);
+    lv_obj_set_size(tasto_silenzio, 50, 46);
+    lv_obj_align(tasto_silenzio, LV_ALIGN_TOP_LEFT, 72, 38);
+    lv_obj_set_style_radius(tasto_silenzio, 23, 0);
+    lv_obj_set_style_bg_color(tasto_silenzio, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_add_event_cb(tasto_silenzio, tocco_silenzio, LV_EVENT_CLICKED, NULL);
+    icona_silenzio = lv_label_create(tasto_silenzio);
+    lv_obj_set_style_text_font(icona_silenzio, &lv_font_montserrat_24, 0);
+    silenzio_icona_bloccato();
+    lv_obj_center(icona_silenzio);
+    lv_obj_add_flag(tasto_silenzio, LV_OBJ_FLAG_HIDDEN);
+
     // Wifi (27/11/2026): in alto a destra, sempre in vista (anche bloccato e non abbinato: fuori casa serve proprio quando non
     // c'e' rete, e da bloccato le Impostazioni non ci sono). Apre la schermata per aggiungere una rete (wifi_schermo.c); lo stesso
     // tasto sta anche nelle Impostazioni.
@@ -1875,6 +1954,21 @@ static void gestisci_risposta(const char *inviato, const char *testo)
         cJSON_Delete(r);
         return;
     }
+    // Il tasto veloce della voce (03/12/2026): il PC risponde {"ok":true,"sil":N}; si allinea a N (se manca resta il valore del tocco).
+    // In errore (PC vecchio, bloccato) l'icona torna a com'era e lo dice la fascia. Gli errori di rete li gestisce il dialogo.
+    if (strstr(inviato, "\"silenzioso\"")) {
+        if (ok) {
+            const cJSON *x = cJSON_GetObjectItemCaseSensitive(r, "sil");
+            silenzio_imposta(cJSON_IsNumber(x) ? x->valueint != 0 : voce_silenziata, true);
+        } else {
+            silenzio_imposta(silenzio_prima, true);
+            if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); }
+            else { snprintf(riga, sizeof riga, "Voce: il PC dice %.60s", motivo[0] ? motivo : "errore"); errore_msg("silenzioso", riga); }
+            vibra(250);
+        }
+        cJSON_Delete(r);
+        return;
+    }
     const bool di_punto = strstr(inviato, "\"punto\"") || strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_visto\"")
                           || strstr(inviato, "\"punto_scelta\"") || strstr(inviato, "\"punto_fatta\"");
     if (di_punto) {
@@ -1925,7 +2019,7 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 // Dove e' nato un errore del dialogo, per la telemetria: la parola dice a che richiesta appartiene.
 static const char *origine_di(const char *json)
 {
-    return strstr(json, "\"sblocca\"") ? "sblocca" : strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto"
+    return strstr(json, "\"sblocca\"") ? "sblocca" : strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto" : strstr(json, "\"silenzioso\"") ? "silenzioso"
          : strstr(json, "\"approva") || strstr(json, "\"nega\"") || strstr(json, "\"richieste\"") ? "approva" : "stato";
 }
 
@@ -1971,7 +2065,10 @@ static void dialogo(void *arg)
             aggiorna_conferma();   // il PC ha risposto: il programma nuovo funziona e resta
             gestisci_risposta(r.json, risposta);
         }
-        else if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
+        else {
+            if (strstr(r.json, "\"silenzioso\"")) silenzio_imposta(silenzio_prima, true);   // rete o ponte: l'icona torna com'era
+            if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
+        }
         memset(&r, 0, sizeof r);
         memset(con, 0, sizeof con);
         memset(risposta, 0, PUNTO_CAP);
@@ -2414,9 +2511,9 @@ static bool chiedi_stato_voce(char *risposta)
     const bool con_voce = fine && con_risposta
         && (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio")) || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "parla")));
     const int modo = modalita;
-    const bool parla = con_voce && modo == MODALITA_VOLUME;
+    const bool parla = con_voce && modo == MODALITA_VOLUME && !voce_silenziata;   // voce silenziata dal tasto (03/12/2026): non si legge da sola
     if (fine && voce_dal) ms_attesa = adesso_ms() - voce_dal;   // da quando l'invio e' finito a quando l'esito arriva
-    if (fine && con_risposta && !con_voce) {
+    if (fine && con_risposta && !con_voce && !voce_silenziata) {
         const size_t cap = RISPOSTA_VOCE_CAP + 64;
         snprintf(schermo_voce + schermo_base, cap - schermo_base, "\n\n(senza voce: la voce non e' pronta sul PC)");
     }
