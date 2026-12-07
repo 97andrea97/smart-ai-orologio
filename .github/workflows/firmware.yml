@@ -40,12 +40,14 @@ jobs:
           . "$IDF_PATH/export.sh"
           idf.py --version
           idf.py set-target esp32s3 build
+          idf.py size | tee size.txt   # memoria occupata (interna e PSRAM), nel log e fra i file
           idf.py merge-bin -o smart-ai-orologio.bin
           mkdir -p uscita
           cp "$(find build -name smart-ai-orologio.bin -print -quit)" uscita/
           cp build/smart_ai_orologio.bin uscita/smart-ai-orologio-wifi.bin
           cp dependencies.lock uscita/
           cp sdkconfig uscita/sdkconfig.txt
+          cp size.txt uscita/
           cd uscita
           sha256sum smart-ai-orologio.bin | tee smart-ai-orologio.bin.sha256
           sha256sum smart-ai-orologio-wifi.bin | tee smart-ai-orologio-wifi.bin.sha256
