@@ -101,3 +101,8 @@ CONFIG_BT_CTRL_DTM_ENABLE=n
 CONFIG_BT_CTRL_MODEM_SLEEP=y
 CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
 CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
+
+# Bluetooth, memoria (07/12/2026): al primo avvio sul vero restavano 20 KB interni, troppo pochi per partire. Il buffer di disegno
+# dello schermo sta nella memoria interna (DMA, 410 x righe x 2 byte): da 20 righe (16,4 KB) a 10 (8,2 KB). LVGL disegna lo
+# schermo in piu' pezzi, stesso risultato, un po' piu' lento a ridisegnare tutto.
+CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_HEIGHT=10

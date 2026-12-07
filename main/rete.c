@@ -605,7 +605,7 @@ const char *rete_motivo_parole(int codice)
     switch (codice) {
         case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT: case WIFI_REASON_802_1X_AUTH_FAILED:
             return "password sbagliata";
-        case WIFI_REASON_NO_AP_FOUND: return "non in vista (forse banda 5 GHz o hotspot spento)";
+        case WIFI_REASON_NO_AP_FOUND: return "non in vista: spegni il wifi del telefono, hotspot a 2,4 GHz";
         case WIFI_REASON_AUTH_EXPIRE: case WIFI_REASON_AUTH_FAIL: return "accesso rifiutato dalla rete";
         case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY: case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
             return "protezione non compatibile";
