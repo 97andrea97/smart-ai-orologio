@@ -323,6 +323,9 @@ static esp_err_t bsp_audio_init_channels(const i2s_std_config_t *tx_config,
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(CONFIG_BSP_I2S_NUM, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+    // smart-AI, 07/12/2026: 4 buffer invece di 6 (buffer nella memoria interna con DMA, circa 5,7 KB in meno, servono al
+    // Bluetooth). Restano 4 x 240 campioni = 40 ms di margine a 24 kHz; il compito dei microfoni legge ogni 11 ms circa.
+    chan_cfg.dma_desc_num = 4;
     ESP_GOTO_ON_ERROR(i2s_new_channel(&chan_cfg, &i2s_tx_chan, &i2s_rx_chan),
                       err, TAG, "I2S channel creation failed");
     ESP_GOTO_ON_ERROR(i2s_channel_init_std_mode(i2s_tx_chan, tx_config),
