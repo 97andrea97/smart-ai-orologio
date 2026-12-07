@@ -22,12 +22,14 @@ void ble_store_config_init(void);
 static const char *TAG = "telefono";
 
 #define NOME "smart-ai orologio"
-// Memoria interna: il Bluetooth si ritira se dopo l'avvio ne lascia meno di INTERNA_DOPO_MIN (i microfoni ne chiedono circa
-// 17 KB, la wifi quando riparte: LEZIONI_OROLOGIO.md). Primo giro sul vero (07/12/2026, f98cf20): 20075 byte liberi all'avvio,
-// sotto la vecchia soglia di 30000, quindi nessuna misura. Ora si prova appena c'e' una speranza: la guardia vera e' quella
-// dopo, e il ritiro manda al PC prima e dopo (evento di origine "telefono"), cioe' quanto costa davvero.
+// Memoria interna: il Bluetooth si ritira se dopo l'avvio del controllore ne lascia meno di INTERNA_DOPO_MIN (i microfoni ne
+// chiedono circa 17 KB, la wifi quando riparte: LEZIONI_OROLOGIO.md). La guardia si fa PRIMA di far partire il compito del
+// Bluetooth (pila di circa INTERNA_COMPITO byte): fermare NimBLE subito dopo la partenza, come faceva 2139b9b, bloccava
+// l'avvio e mandava l'orologio in errore (07/12/2026, ritorno a f98cf20). Il PC riceve prima, dopo il controllore e dopo il
+// compito (evento di origine "telefono"), cioe' quanto costa davvero.
 #define INTERNA_PRIMA_MIN 22000
 #define INTERNA_DOPO_MIN  20000
+#define INTERNA_COMPITO   6000
 // Il telefono conferma di aver ricevuto la richiesta intera: 5 s, piu' il tempo di passarla (5 KB/s nel caso peggiore).
 #define ATTESA_CONFERMA_MS 5000
 // Oltre al tempo che il telefono ha per ritirare la risposta, quello per passarla qui (8 KB/s nel caso peggiore).
@@ -408,19 +410,19 @@ void telefono_avvia(void (*avviso)(const char *testo))
         return;
     }
     ble_store_config_init();
-    nimble_port_freertos_init(compito_host);
-    const size_t dopo = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if (dopo < INTERNA_DOPO_MIN) {
-        nimble_port_stop();
-        nimble_port_deinit();
+    const size_t controllore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (controllore < INTERNA_DOPO_MIN + INTERNA_COMPITO) {
+        nimble_port_deinit();   // sicuro: il compito del Bluetooth non e' ancora partito
         stato = "spento: poca memoria";
-        snprintf(riga, sizeof riga, "ritirato, memoria interna %u -> %u", (unsigned)prima, (unsigned)dopo);
+        snprintf(riga, sizeof riga, "ritirato, memoria interna %u -> %u", (unsigned)prima, (unsigned)controllore);
         ESP_LOGW(TAG, "%s", riga);
         telemetria_errore("telefono", riga);
         return;
     }
+    nimble_port_freertos_init(compito_host);
+    const size_t dopo = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     avviato = true;
-    snprintf(riga, sizeof riga, "avviato, memoria interna %u -> %u", (unsigned)prima, (unsigned)dopo);
+    snprintf(riga, sizeof riga, "avviato, memoria interna %u -> %u -> %u", (unsigned)prima, (unsigned)controllore, (unsigned)dopo);
     ESP_LOGI(TAG, "%s", riga);
     telemetria_errore("telefono", riga);
 }

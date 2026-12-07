@@ -45,6 +45,7 @@ jobs:
           mkdir -p uscita
           cp "$(find build -name smart-ai-orologio.bin -print -quit)" uscita/
           cp build/smart_ai_orologio.bin uscita/smart-ai-orologio-wifi.bin
+          cp build/smart_ai_orologio.elf uscita/smart-ai-orologio.elf   # per leggere un errore grave (backtrace)
           cp dependencies.lock uscita/
           cp sdkconfig uscita/sdkconfig.txt
           cp size.txt uscita/
@@ -81,4 +82,4 @@ jobs:
             --title "Firmware ${GITHUB_SHA:0:7}" --notes "Compilato da $GITHUB_SHA." \
             uscita/smart-ai-orologio.bin uscita/smart-ai-orologio.bin.sha256 \
             uscita/smart-ai-orologio-wifi.bin uscita/smart-ai-orologio-wifi.bin.sha256 \
-            uscita/sdkconfig.txt
+            uscita/sdkconfig.txt uscita/smart-ai-orologio.elf
