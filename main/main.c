@@ -3020,6 +3020,37 @@ static void cura_batteria(int p, bool c)
     errore_msg("batteria", "Spegnimento non riuscito: mettilo in carica");
 }
 
+// Memoria interna (07/12/2026): il Bluetooth chiede circa 24 KB interni e all'avvio non li trovava. Una riga per fase
+// dell'avvio e una ogni 30 s con il minimo raggiunto e il margine delle pile, sul cavo, per sapere dove va la memoria.
+static bool telefono_tentato;
+
+static void memoria_fase(const char *fase)
+{
+    ESP_LOGI(TAG, "memoria %s: interna libera %u, blocco %u", fase,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+}
+
+static void memoria_pile(void)
+{
+    static const char *const nomi[] = {
+        "motore", "dialogo", "ritocco", "veglia", "orecchio", "parla", "suona", "seriale",
+        "nimble_host", "btController", "wifi", "tiT", "esp_timer", "sys_evt", "taskLVGL", "IDLE0", "IDLE1",
+    };
+    char riga[320];
+    int n = snprintf(riga, sizeof riga, "pile, margine:");
+    for (size_t i = 0; i < sizeof nomi / sizeof nomi[0] && n < (int)sizeof riga - 24; i++) {
+        TaskHandle_t h = xTaskGetHandle(nomi[i]);
+        if (h) n += snprintf(riga + n, sizeof riga - n, " %s %u", nomi[i], (unsigned)uxTaskGetStackHighWaterMark(h));
+    }
+    ESP_LOGI(TAG, "%s", riga);
+    ESP_LOGI(TAG, "memoria: interna libera %u, minimo %u, blocco %u, compiti %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)uxTaskGetNumberOfTasks());
+}
+
 // Ogni 2 secondi la riga di stato (wifi) si aggiorna da sola.
 static void ritocco(void *arg)
 {
@@ -3054,6 +3085,15 @@ static void ritocco(void *arg)
             spedisci("{\"t\":\"richieste\"}");
         }
         punto_visto_controlla(t);
+        // Bluetooth col telefono (07/12/2026) dopo l'avvio: app_main ha gia' restituito la sua pila, e un programma nuovo e' gia'
+        // stato confermato dal PC (la stretta di mano sicura col PC chiede memoria interna: mai contenderla al primo collegamento).
+        if (!telefono_tentato && giro >= 2 && !aggiorna_in_prova()) {
+            telefono_tentato = true;
+            memoria_fase("prima del Bluetooth");
+            telefono_avvia(messaggio);
+            memoria_fase("dopo il Bluetooth");
+        }
+        if (giro % 15 == 0) memoria_pile();
         // Wifi spenta a schermo spento (02/12/2026, Risparmio): l'orologio si comporta quasi da spento finche' PWR riaccende lo
         // schermo o BOOT registra (veglia e orecchio la riaccendono). Resta accesa finche' c'e' lavoro: la voce che aspetta la
         // risposta, un aggiornamento, messaggi in coda, la schermata Wifi, un programma nuovo non ancora confermato dal PC.
@@ -3088,6 +3128,7 @@ void app_main(void)
     gpio_set_level(MOTORE, 0);
     xTaskCreate(motore, "motore", 2048, NULL, 5, &compito_motore);
 
+    memoria_fase("inizio");
     memoria_avvia();
     processore_avvia();
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
@@ -3116,6 +3157,7 @@ void app_main(void)
     // (show_startup_screen in examples/factory/main/main.cpp): dopo la prima schermata e col blocco preso.
     bsp_display_backlight_on();
     bsp_display_unlock();
+    memoria_fase("dopo lo schermo");
     batteria_avvia();   // dopo lo schermo: il bus I2C e' gia' preparato dal pacchetto della scheda (touch)
 
     // NIENTE microfoni all'avvio (25/11/2026): con voce_avvia() qui, fw 3371fd9 non arrivava a parlare col PC e
@@ -3123,7 +3165,9 @@ void app_main(void)
     // falliscono lo schermo dice il passo e il motivo (voce_errore).
 
     seriale_avvia(cambiato_dal_cavo);
+    memoria_fase("prima della wifi");
     rete_avvia();
+    memoria_fase("dopo la wifi");
     xTaskCreate(dialogo, "dialogo", 8192, NULL, 5, NULL);
     xTaskCreate(ritocco, "ritocco", 4096, NULL, 2, NULL);   // 4096 dal 29/11/2026: cura della batteria e richiesta_t da 160
 
@@ -3158,8 +3202,8 @@ void app_main(void)
         errore_msg("avvio", avviso);
     }
 
-    // Bluetooth col telefono (07/12/2026) per ultimo: parte solo se la memoria interna avanza dopo schermo, wifi e voce.
-    telefono_avvia(messaggio);
+    // Il Bluetooth col telefono parte da ritocco, qualche secondo dopo (vedi li').
+    memoria_fase("fine avvio");
 
     vibra(200); // segno di vita all'accensione
 
