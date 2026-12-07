@@ -25,8 +25,8 @@ static const char *TAG = "telefono";
 // Memoria interna: il Bluetooth parte solo se all'avvio ne resta abbastanza, e si ritira se dopo l'avvio ne lascia troppo poca
 // (la wifi, quando riparte, ne chiede: LEZIONI_OROLOGIO.md). Soglie nostre, prudenti, da rivedere coi numeri che l'orologio
 // manda al PC (evento di origine "telefono").
-#define INTERNA_PRIMA_MIN 50000
-#define INTERNA_DOPO_MIN  25000
+#define INTERNA_PRIMA_MIN 30000
+#define INTERNA_DOPO_MIN  20000
 // Il telefono conferma di aver ricevuto la richiesta intera: 5 s, piu' il tempo di passarla (5 KB/s nel caso peggiore).
 #define ATTESA_CONFERMA_MS 5000
 // Oltre al tempo che il telefono ha per ritirare la risposta, quello per passarla qui (8 KB/s nel caso peggiore).
