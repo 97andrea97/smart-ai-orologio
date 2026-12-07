@@ -91,6 +91,12 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 CONFIG_BT_CTRL_BLE_MAX_ACT=2
 CONFIG_BT_CTRL_BLE_SCAN=n
+# Prima compilazione (07/12/2026): il collegamento falliva ("dangerous relocation: j: cannot encode: xt_debugexception"),
+# la memoria veloce interna (IRAM) era troppo piena. Il controllore del Bluetooth va tutto nella flash: piu' di 20 KB risparmiati
+# (testo del Kconfig), un po' piu' lento, e durante una scrittura della flash puo' perdere qualche evento (il telefono si
+# ricollega; un messaggio non confermato passa dalla wifi). Senza la modalita' di prova del chip (DTM), che non serve.
+CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
+CONFIG_BT_CTRL_DTM_ENABLE=n
 # La radio dorme fra un evento e l'altro del collegamento (orologio dal cristallo principale).
 CONFIG_BT_CTRL_MODEM_SLEEP=y
 CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
