@@ -1,6 +1,7 @@
 #include "rete.h"
 #include "memoria.h"
 #include "telemetria.h"
+#include "telefono.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -895,12 +896,61 @@ static uint8_t *alloca_grande(size_t n)
     return p ? p : malloc(n);
 }
 
+// Via Bluetooth (07/12/2026): il telefono spedisce la busta e ritira lui la risposta, la wifi resta spenta. `*riprova` e' true
+// quando la busta di sicuro non e' partita (telefono non pronto, non ha confermato, senza internet): allora si prova la wifi,
+// con un contatore nuovo. Dopo la conferma del telefono no, per non mandare due volte lo stesso messaggio.
+static ponte_esito_t manda_col_telefono(const char *base, const char *gettone, const uint8_t chiave[32], const char *json,
+                                        size_t lung_json, bool attendi, char *risposta, size_t cap, bool *riprova)
+{
+    *riprova = true;
+    xSemaphoreTake(scambio, portMAX_DELAY);
+    motivo[0] = 0;
+    memset(&misura, 0, sizeof misura);
+    const uint32_t inizio = ora_ms();
+    ponte_esito_t esito = PONTE_ERRORE;
+    char riga[48];
+    size_t cap_busta = 12 + lung_json + 16;
+    size_t cap_dati = cap + 28 + 1 > MAX_BUSTA ? cap + 28 + 1 : MAX_BUSTA;
+    uint8_t *busta = cap_busta > MAX_BUSTA ? alloca_grande(cap_busta) : malloc(cap_busta);
+    uint8_t *dati = cap_dati > MAX_BUSTA ? alloca_grande(cap_dati) : malloc(cap_dati);
+    int stato = TELEFONO_NON_PRONTO;
+    if (!busta || !dati) goto fine;
+    uint64_t contatore = memoria_contatore_nuovo();
+    if (contatore == 0) goto fine;
+    int lung = sigilla(chiave, contatore, json, lung_json, busta, cap_busta);
+    if (lung < 0) goto fine;
+    int letti = 0;
+    stato = telefono_manda(base, gettone, busta, (size_t)lung, attendi, ATTESA_RISPOSTA_MS, dati, cap_dati, &letti);
+    if (stato == TELEFONO_NON_PRONTO || stato == TELEFONO_NON_CONSEGNATO || stato == TELEFONO_SENZA_INTERNET) goto fine;
+    *riprova = false;
+    if (stato == 200) esito = !attendi ? PONTE_OK : apri(chiave, dati, letti, risposta, cap) ? PONTE_OK : PONTE_ERRORE;
+    else if (stato == 204) esito = PONTE_NESSUNA_RISPOSTA;
+    else if (stato == 503) esito = PONTE_PC_SPENTO;
+    else if (stato == 401) esito = PONTE_RIFIUTATO;
+    else if (stato == TELEFONO_PERSO || stato == TELEFONO_ERRORE_DOPO) segna_motivo("telefono", "perso dopo l'invio");
+    else { snprintf(riga, sizeof riga, "telefono, stato %d", stato); segna_motivo("HTTP", riga); }
+fine:
+    misura.ms = ora_ms() - inizio;
+    ESP_LOGI(TAG, "ponte via telefono: %u ms, stato %d, esito %d%s", (unsigned)misura.ms, stato, (int)esito,
+             *riprova ? ", si riprova con la wifi" : "");
+    free(busta);
+    free(dati);
+    ultimo_scambio_ms = ora_ms() | 1;
+    xSemaphoreGive(scambio);
+    return esito;
+}
+
 ponte_esito_t ponte_manda(const char *json, size_t lung_json, bool attendi, char *risposta, size_t cap)
 {
     char base[160], gettone[65], url[220];
     uint8_t chiave[32];
     if (!memoria_ponte(base, sizeof base) || !memoria_gettone(gettone, sizeof gettone) || !memoria_chiave(chiave)) {
         return PONTE_NON_ABBINATO;
+    }
+    if (telefono_pronto()) {
+        bool riprova;
+        const ponte_esito_t e = manda_col_telefono(base, gettone, chiave, json, lung_json, attendi, risposta, cap, &riprova);
+        if (!riprova) { memset(chiave, 0, sizeof chiave); return e; }
     }
     // Wifi spenta a schermo spento (02/12/2026): un messaggio la riaccende. Se l'attesa di una scansione diradata e' in corso,
     // si scandisce subito: qualcuno aspetta.
@@ -1000,6 +1050,7 @@ fine:
 // mentre il giro dura.
 void rete_veloce(bool si)
 {
+    if (dorme) return;   // wifi spenta (il telefono porta i messaggi): niente da regolare
     const esp_err_t e = esp_wifi_set_ps(si ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
     if (e != ESP_OK) ESP_LOGW(TAG, "risparmio wifi %s: %s", si ? "spento" : "acceso", esp_err_to_name(e));
 }

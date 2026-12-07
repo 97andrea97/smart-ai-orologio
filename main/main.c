@@ -41,6 +41,7 @@
 #include "voce.h"
 #include "telemetria.h"
 #include "wifi_schermo.h"
+#include "telefono.h"
 #include "esp_system.h"
 #include "esp_pm.h"
 #include "esp_heap_caps.h"
@@ -1946,6 +1947,11 @@ static void aggiorna_da(cJSON *r, bool ok, const char *motivo)
     messaggio("Scarico l'aggiornamento...");
     ponte_chiudi();   // lo scaricamento apre la sua connessione, e la memoria (AES, PSRAM) e' scarsa (LEZIONI_OROLOGIO.md)
     scarico_in_corso = true;
+    // Col telefono collegato la wifi puo' essere spenta (07/12/2026): l'aggiornamento si scarica sempre dalla wifi.
+    if (!rete_sveglia() || !rete_attendi(60000)) {
+        scarico_in_corso = false;
+        errore_msg("aggiorna", "Aggiornamento: serve la wifi"); vibra(250); return;
+    }
     aggiorna_esito_t e = aggiorna_scarica(u->valuestring, (size_t)d->valuedouble, s->valuestring, avanzamento);
     scarico_in_corso = false;
     if (e != AGGIORNA_OK) { errore_msg("aggiorna", aggiorna_esito_testo(e)); vibra(250); return; }
@@ -2616,7 +2622,8 @@ static void orecchio(void *arg)
         if (!premuto) continue;
         // Wifi spenta a schermo spento (02/12/2026): si riaccende subito, cosi' si collega mentre si parla. Prima di prendere
         // la memoria per registrare: la wifi chiede memoria interna quando riparte.
-        rete_sveglia();
+        // Col telefono collegato (07/12/2026) la voce passa di li' e la wifi resta spenta.
+        if (!telefono_pronto()) rete_sveglia();
         // Nessun caso muto (25/11/2026): ogni pressione da' un segno, anche quando non si puo' registrare.
         if (!memoria_abbinato()) { messaggio("Voce: orologio non abbinato al PC"); vibra(250); continue; }
         registrazione_t *g = NULL;
@@ -2975,7 +2982,7 @@ static void veglia(void *arg)
         bsp_display_unlock();
         // Schermo acceso: la wifi si riaccende subito (02/12/2026), senza aspettare il giro di ritocco. Se e' gia' accesa non
         // fa niente. Il processore va veloce con lo schermo acceso e mentre la voce o un aggiornamento lavorano.
-        if (acceso) rete_sveglia();
+        if (acceso && !telefono_pronto()) rete_sveglia();   // col telefono i messaggi passano di li' (07/12/2026)
         processore_veloce(acceso || voce_occupata || audio_in_uso || scarico_in_corso || a >= 0);
     }
 }
@@ -3052,7 +3059,11 @@ static void ritocco(void *arg)
         // risposta, un aggiornamento, messaggi in coda, la schermata Wifi, un programma nuovo non ancora confermato dal PC.
         // rete_dormi aspetta anche 15 s dall'ultimo scambio. In ascolto la tiene accesa, come prima.
         rete_cura();
-        if (consumo == CONSUMO_RISPARMIO && schermo_spento && !voce_occupata && !audio_in_uso && !scarico_in_corso && ascolto_s < 0
+        // Col telefono collegato (07/12/2026) i messaggi passano di li': wifi spenta anche a schermo acceso, salvo aggiornamenti
+        // e schermata Wifi. Se il telefono non risponde, ponte_manda la riaccende da solo.
+        if (telefono_pronto() && !scarico_in_corso && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
+            rete_dormi();
+        } else if (consumo == CONSUMO_RISPARMIO && schermo_spento && !voce_occupata && !audio_in_uso && !scarico_in_corso && ascolto_s < 0
             && uxQueueMessagesWaiting(richieste) == 0 && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
             rete_dormi();
         } else if (!schermo_spento || voce_occupata || consumo == CONSUMO_IN_ASCOLTO) {
@@ -3146,6 +3157,9 @@ void app_main(void)
         snprintf(avviso, sizeof avviso, "Voce non disponibile: memoria interna piena\n(libera %u, blocco %u)", (unsigned)interna, (unsigned)blocco);
         errore_msg("avvio", avviso);
     }
+
+    // Bluetooth col telefono (07/12/2026) per ultimo: parte solo se la memoria interna avanza dopo schermo, wifi e voce.
+    telefono_avvia(messaggio);
 
     vibra(200); // segno di vita all'accensione
 
