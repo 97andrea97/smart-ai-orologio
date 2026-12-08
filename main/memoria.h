@@ -71,12 +71,13 @@ int memoria_volume(void);              // VOLUME_PARTENZA se non salvato
 void memoria_imposta_volume(int v);
 // Chi risponde ai messaggi nuovi (02/12/2026 sera, come la scelta Claude | Locale dell'app): Claude, oppure il modello locale sul
 // PC. Vale solo se il PC lo offre (campo `loc` del punto); di partenza Claude. Dal 03/12/2026 anche i modelli a consumo, se il PC
-// li offre (campo `cl`): Scaleway e Claude API.
+// li offre (campo `cl`): Scaleway e Claude API; dal 08/12/2026 anche Google.
 #define MOTORE_CLAUDE     0
 #define MOTORE_LOCALE     1
 #define MOTORE_SCALEWAY   2
 #define MOTORE_CLAUDE_API 3
-#define MOTORE_N          4
+#define MOTORE_GOOGLE     4
+#define MOTORE_N          5
 int memoria_motore(void);              // MOTORE_CLAUDE se non salvato
 void memoria_imposta_motore(int m);
 // Segreto dell'approvatore (29/11/2026): 64 esadecimali minuscoli, solo nell'orologio. false se non c'e' (o e' rovinato).

@@ -750,7 +750,7 @@ static lv_obj_t *bottone(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb
 typedef struct { char id[33]; char c[8]; char g[8]; char d[8]; char a[24]; char e[12]; char b[PUNTO_B]; char p[PUNTO_P]; char q[PUNTO_Q_N][PUNTO_Q]; int8_t nq, r; } voce_punto_t;
 // rv: il PC lega una risposta a voce alla voce toccata (tasti Rispondi); loc: il PC ha il modello locale (scelta Claude | Locale);
 // u: l'ultimo messaggio dell'utente (PROTOCOLLO.md del PC, "Risposte e motore dal dispositivo"). Un PC di prima non li manda.
-// cl (03/12/2026): i modelli a consumo che il PC offre, un bit per MOTORE_SCALEWAY e MOTORE_CLAUDE_API.
+// cl (03/12/2026): i modelli a consumo che il PC offre, un bit per MOTORE_SCALEWAY, MOTORE_CLAUDE_API e MOTORE_GOOGLE (uint8_t: il bit piu' alto e' il 4).
 typedef struct {
     char id[33];
     double quando;
@@ -777,12 +777,12 @@ static lv_obj_t *p_risp[PUNTO_SEZIONI * PUNTO_VOCI];            // il tasto Risp
 // voce toccata (id del messaggio e sigla). Si scrivono col blocco di LVGL; li legge e li svuota `parla` quando manda la voce.
 static char risp_id[33], risp_sigla[8];
 // Chi risponde ai messaggi nuovi (memoria.h, MOTORE_*), come la scelta sopra il messaggio nell'app. Dal 03/12/2026 il tasto
-// sta nelle Impostazioni e passa fra Claude, Locale, Scaleway e Claude API, quelli che il PC offre (punto->loc, punto->cl); c'e' solo
+// sta nelle Impostazioni e passa fra Claude, Locale, Scaleway, Claude API e Google, quelli che il PC offre (punto->loc, punto->cl); c'e' solo
 // se il PC ne offre almeno uno oltre a Claude. La scrive il compito di LVGL, la legge `parla`.
 static volatile int motore_scelto = MOTORE_CLAUDE;
 static lv_obj_t *tasto_motore = NULL, *tasto_motore_testo = NULL;
-static const char *const MOTORE_NOMI[MOTORE_N] = { "Claude", "Locale", "Scaleway", "Claude API" };
-static const char *const MOTORE_MOD[MOTORE_N] = { "claude", "locale", "scaleway", "claude-api" };   // il campo `mod` per il PC
+static const char *const MOTORE_NOMI[MOTORE_N] = { "Claude", "Locale", "Scaleway", "Claude API", "Google" };
+static const char *const MOTORE_MOD[MOTORE_N] = { "claude", "locale", "scaleway", "claude-api", "google" };   // il campo `mod` per il PC
 
 // Il PC offre questo motore? Claude sempre. Col blocco di LVGL (legge `punto`).
 static bool motore_offerto(int m)
@@ -2735,7 +2735,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     if (sbloccato && risp_id[0]) {
         if (risp_sigla[0]) snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
         else snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\"", risp_id);
-    } else if (sbloccato && motore_effettivo() != MOTORE_CLAUDE) {   // Locale, Scaleway o Claude API, se il PC lo offre (03/12/2026)
+    } else if (sbloccato && motore_effettivo() != MOTORE_CLAUDE) {   // Locale, Scaleway, Claude API o Google, se il PC lo offre (03/12/2026)
         snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"%s\"", MOTORE_MOD[motore_effettivo()]);
     }
     if (risp_id[0]) { risp_id[0] = 0; risp_sigla[0] = 0; aggiorna_rispondi_bloccato(); }
