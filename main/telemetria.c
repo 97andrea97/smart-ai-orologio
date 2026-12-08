@@ -11,6 +11,7 @@
 #include "esp_app_desc.h"
 #include "esp_system.h"
 #include "rete.h"
+#include "telefono.h"
 
 static const char *TAG = "telemetria";
 
@@ -119,7 +120,7 @@ bool telemetria_da_mandare(void)
     if (!avvio_fatto) {
         rete_statistiche_t s;
         rete_statistiche(&s);
-        if (s.ms_wifi) return true;   // il rapporto di avvio parte appena la wifi ha dato un indirizzo
+        if (s.ms_wifi || telefono_pronto()) return true;   // il rapporto di avvio parte appena la wifi ha dato un indirizzo o il telefono e' pronto (wifi spenta: ms_wifi 0)
     }
     for (int i = 0; i < MAX_EVENTI; i++) if (eventi[i].seq) return true;
     return false;
@@ -185,7 +186,7 @@ bool telemetria_manda(void)
     const uint32_t blk = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
 
     xSemaphoreTake(blocco, portMAX_DELAY);
-    if (!avvio_fatto && st.ms_wifi) {
+    if (!avvio_fatto && (st.ms_wifi || telefono_pronto())) {
         evento_t *a = nuovo('a');
         a->n[0] = st.ms_wifi;
         a->n[1] = rst;

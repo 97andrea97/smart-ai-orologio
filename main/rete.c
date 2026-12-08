@@ -16,6 +16,7 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_netif_sntp.h"
+#include "aggiorna.h"
 #include <time.h>
 #include "mbedtls/gcm.h"
 #include "esp_heap_caps.h"
@@ -186,6 +187,20 @@ static void avvia_scelta(void);
 // Wifi spenta (02/12/2026, rete_dormi e rete_sveglia): vero da quando main.c la spegne a quando un messaggio, PWR o BOOT la
 // riaccendono. `interruttore` mette in fila spegnimento e accensione, che possono arrivare da compiti diversi.
 static volatile bool dorme = false;
+// Wifi accesa o spenta dalle Impostazioni (08/12/2026, memoria_wifi_accesa). Spenta la radio non parte (rete_avvia) e non riparte
+// (rete_sveglia), salvo `forzata` (aggiornamento in corso, main.c) o programma appena arrivato che aspetta di dichiararsi buono
+// (in_prova): quella conferma passa dal PC, e col Bluetooth che parte solo dopo, servirebbe la wifi comunque.
+static volatile bool attiva = false;
+static volatile bool forzata = false;
+// aggiorna_in_prova legge la flash: finche' e' vera si richiede, appena e' falsa non si richiede piu' (la conferma e' irreversibile).
+static bool in_prova(void)
+{
+    static bool ancora = true;
+    if (ancora) ancora = aggiorna_in_prova();
+    return ancora;
+}
+// Un orologio non ancora abbinato tiene la wifi: l'abbinamento passa dal PC, e senza abbinamento il telefono non serve.
+static bool consentita(void) { return attiva || forzata || in_prova() || !memoria_abbinato(); }
 static SemaphoreHandle_t interruttore = NULL;
 static volatile uint32_t ultimo_scambio_ms = 0;  // fine dell'ultimo scambio col ponte
 // Collegamento diretto (02/12/2026, "diamo priorita' a farlo funzionare bene col mio hotspot"): all'accensione e a ogni
@@ -442,8 +457,34 @@ void rete_avvia(void)
     for (int j = 0; j < MAX_RETI; j++) esito_rete[j] = -1;
     n_reti = memoria_reti(reti);
     if (!memoria_ultima_rete(ultima_buona, sizeof ultima_buona)) ultima_buona[0] = 0;
+    attiva = memoria_wifi_accesa();
+    if (!consentita()) {
+        // Wifi spenta (08/12/2026): driver pronto ma radio ferma; il Bluetooth non ne dipende (esp_wifi_init, netif e ciclo degli
+        // eventi restano come prima), e rete_sveglia la accende solo se serve. Come dopo rete_dormi.
+        dorme = true;
+        fase = RETE_SPENTA;
+        ESP_LOGI(TAG, "wifi spenta dalle Impostazioni: radio ferma");
+        return;
+    }
     fase = n_reti ? RETE_IN_COLLEGAMENTO : RETE_NESSUNA_SALVATA;
     ESP_ERROR_CHECK(esp_wifi_start());
+}
+
+// Wifi accesa o spenta dalle Impostazioni (main.c). Accendere avvia la radio subito; spegnere la ferma al giro dopo del ritocco
+// (rete_dormi, appena nessuno scambio e' in corso), cosi' non si taglia uno scambio a meta'.
+bool rete_attiva(void) { return attiva; }
+void rete_imposta_attiva(bool si)
+{
+    attiva = si;
+    memoria_imposta_wifi_accesa(si);
+    if (si) rete_sveglia();
+}
+// Per la durata di un aggiornamento (main.c, aggiorna_da): la wifi parte anche se spenta dalle Impostazioni e non si ferma da
+// sola finche' non si rilascia. Chi la chiede con true deve richiamarla con false anche quando l'aggiornamento fallisce.
+bool rete_forza(bool si)
+{
+    forzata = si;
+    return si ? rete_sveglia() : true;
 }
 
 // ---- wifi spenta a schermo spento (02/12/2026) ------------------------------------------------------
@@ -458,6 +499,7 @@ void rete_avvia(void)
 bool rete_dormi(void)
 {
     if (dorme) return true;
+    if (forzata) return false;   // aggiornamento in corso con la wifi spenta dalle Impostazioni
     if (!interruttore || pausa || provando_nuova || in_attesa > 0) return false;   // schermata Wifi, rete nuova in prova, scambio che aspetta
     if (ultimo_scambio_ms && (uint32_t)(ora_ms() - ultimo_scambio_ms) < QUIETE_MS) return false;
     if (xSemaphoreTake(scambio, 0) != pdTRUE) return false;                  // uno scambio in corso
@@ -487,6 +529,7 @@ bool rete_sveglia(void)
     // Sempre col mutex, anche quando non dorme: chi passa di qui (ponte_manda) poi deve trovare la wifi accesa, e rete_dormi
     // ricontrolla `in_attesa` sotto lo stesso mutex.
     if (!interruttore) return true;
+    if (!consentita()) return false;   // spenta dalle Impostazioni (08/12/2026): niente da riaccendere, e nessuno la aspetta
     xSemaphoreTake(interruttore, portMAX_DELAY);
     bool ok = true;
     if (dorme) {
@@ -868,7 +911,8 @@ const char *ponte_esito_testo(ponte_esito_t e)
             // "Nessuna rete wifi" solo se nessuna rete salvata e' in vista (27/11/2026); altrimenti il collegamento e' in
             // corso o rifiutato, e si dice con che codice (wifi_err_reason_t), che cosi' arriva anche al PC.
             // Dal 28/11/2026 il motivo in parole (rete_motivo_parole), il codice solo se non si sa spiegare.
-            if (n_reti == 0) return "Nessuna rete wifi salvata: tocca Wifi";
+            if (!consentita()) return "Telefono non collegato (wifi spenta)";
+            if (n_reti == 0) return "Nessuna rete wifi salvata: Impostazioni, Reti wifi";
             if (viste_salvate == 0 || (viste_salvate < 0 && ultimo_rifiuto == WIFI_REASON_NO_AP_FOUND))
                 return "Nessuna rete salvata in vista: hotspot spento o a 5 GHz?";
             {
@@ -952,6 +996,8 @@ ponte_esito_t ponte_manda(const char *json, size_t lung_json, bool attendi, char
         const ponte_esito_t e = manda_col_telefono(base, gettone, chiave, json, lung_json, attendi, risposta, cap, &riprova);
         if (!riprova) { memset(chiave, 0, sizeof chiave); return e; }
     }
+    // Wifi spenta dalle Impostazioni (08/12/2026): senza telefono il messaggio non parte, e lo dice ponte_esito_testo.
+    if (!consentita()) return PONTE_SENZA_RETE;
     // Wifi spenta a schermo spento (02/12/2026): un messaggio la riaccende. Se l'attesa di una scansione diradata e' in corso,
     // si scandisce subito: qualcuno aspetta.
     // `in_attesa` tiene accesa la wifi (rete_dormi) mentre qui si aspetta il collegamento, prima di prendere `scambio`.

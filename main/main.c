@@ -233,6 +233,9 @@ static void visibile(lv_obj_t *o, bool si)
     else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
+// In linea col PC: dalla wifi o, dal 07/12/2026, dal telefono (08/12/2026: con la wifi spenta e' l'unica via).
+static bool in_linea_rete(void) { return rete_fase() == RETE_COLLEGATA || telefono_pronto(); }
+
 static void aggiorna_bloccato(void)
 {
     const char *r;
@@ -240,7 +243,7 @@ static void aggiorna_bloccato(void)
         case RETE_COLLEGATA: r = "wifi ok"; break;
         case RETE_IN_COLLEGAMENTO: r = "wifi..."; break;
         case RETE_NESSUNA_SALVATA: r = "nessun wifi"; break;
-        default: r = "wifi spento"; break;
+        default: r = telefono_pronto() ? "telefono ok" : "wifi spento"; break;
     }
     char batt[16] = "--%";
     if (batt_percento >= 0) snprintf(batt, sizeof batt, "%d%%%s", batt_percento, batt_in_carica ? "+" : "");
@@ -695,8 +698,22 @@ static void tocco_wifi(lv_event_t *e)
 {
     (void)e;
     if (voce_occupata || scarico_in_corso) { vibra(250); lv_label_set_text(etichetta_messaggio, "Wifi: aspetta che finisca"); return; }
+    if (!rete_attiva()) { vibra(250); lv_label_set_text(etichetta_messaggio, "Accendi prima la wifi"); return; }
     vibra(30);
     wifi_schermo_apri();
+}
+
+// Interruttore Wifi, nelle Impostazioni (08/12/2026, callback di LVGL, blocco gia' preso): accende o spegne la radio, salvato
+// subito (di partenza e' spenta). Mai mentre si scarica un aggiornamento: lo spegnimento lo taglierebbe.
+static lv_obj_t *tasto_wifi_testo = NULL;
+static void tocco_wifi_interruttore(lv_event_t *e)
+{
+    (void)e;
+    if (scarico_in_corso) { vibra(250); lv_label_set_text(etichetta_messaggio, "Wifi: aspetta che finisca"); return; }
+    const bool si = !rete_attiva();
+    rete_imposta_attiva(si);
+    lv_label_set_text_fmt(tasto_wifi_testo, "Wifi: %s", si ? "accesa" : "spenta");
+    vibra(30);
 }
 
 static lv_obj_t *bottone(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb)
@@ -1663,9 +1680,9 @@ static void disegna_box_richieste(lv_obj_t *genitore)
 // ---- schermata Impostazioni (29/11/2026) -------------------------------------------------------------------------
 // Al posto dei tasti sparsi: la schermata dell'assistente tiene solo cio' che serve a leggere e rispondere (sezioni, richieste,
 // Ripeti/Pausa/Velocizza) piu' il tasto Impostazioni; Indietro, Suono (che stava in alto a sinistra), Volume (02/12/2026), Consumo,
-// Aggiorna, Wifi, Stato e Blocca stanno qui. Tasti larghi 370 e alti 56 px (almeno 48). Il tasto Wifi in alto a destra resta
-// anche fuori da qui: da bloccato questa schermata non c'e', e senza wifi non si puo' sbloccare (serve il PC), quindi la rete va
-// aggiunta da bloccato.
+// Aggiorna, Wifi (interruttore, spenta di partenza dall'08/12/2026), Reti wifi, Stato e Blocca stanno qui. Tasti larghi 370 e
+// alti 56 px (almeno 48). Il tasto Wifi in alto a destra e' stato tolto: da bloccato questa schermata non c'e', quindi con la
+// wifi spenta e senza telefono si sblocca solo dopo aver acceso la wifi da qui (o collegato il telefono).
 // Memoria: 8 tasti con la loro scritta (16 oggetti di LVGL, nella PSRAM), creati una volta e nascosti insieme al contenitore.
 #define IMP_TASTO_ALTEZZA 56
 
@@ -1729,7 +1746,9 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
     // Quinto senza Risponde, sesto con: cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330, il sesto si raggiunge scorrendo.
     tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);
-    tasto_impostazione(impostazioni, "Wifi", tocco_wifi, NULL);
+    snprintf(testo, sizeof testo, "Wifi: %s", rete_attiva() ? "accesa" : "spenta");
+    tasto_impostazione(impostazioni, testo, tocco_wifi_interruttore, &tasto_wifi_testo);
+    tasto_impostazione(impostazioni, "Reti wifi", tocco_wifi, NULL);
     tasto_impostazione(impostazioni, "Stato", tocco_stato, NULL);
     tasto_impostazione(impostazioni, "Blocca", tocco_blocca, NULL);
     lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_HIDDEN);
@@ -1810,20 +1829,6 @@ static void disegna(void)
     silenzio_icona_bloccato();
     lv_obj_center(icona_silenzio);
     lv_obj_add_flag(tasto_silenzio, LV_OBJ_FLAG_HIDDEN);
-
-    // Wifi (27/11/2026): in alto a destra, sempre in vista (anche bloccato e non abbinato: fuori casa serve proprio quando non
-    // c'e' rete, e da bloccato le Impostazioni non ci sono). Apre la schermata per aggiungere una rete (wifi_schermo.c); lo stesso
-    // tasto sta anche nelle Impostazioni.
-    lv_obj_t *wifi = lv_button_create(schermo);
-    lv_obj_set_size(wifi, 124, 46);
-    lv_obj_align(wifi, LV_ALIGN_TOP_RIGHT, -10, 38);
-    lv_obj_set_style_radius(wifi, 23, 0);
-    lv_obj_set_style_bg_color(wifi, lv_color_hex(0x1E4B5E), 0);
-    lv_obj_add_event_cb(wifi, tocco_wifi, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *wifi_testo = lv_label_create(wifi);
-    lv_label_set_text(wifi_testo, "Wifi");
-    lv_obj_set_style_text_font(wifi_testo, &lv_font_montserrat_16, 0);
-    lv_obj_center(wifi_testo);
 
     etichetta_messaggio = lv_label_create(schermo);
     lv_obj_set_width(etichetta_messaggio, 370);
@@ -1947,13 +1952,16 @@ static void aggiorna_da(cJSON *r, bool ok, const char *motivo)
     messaggio("Scarico l'aggiornamento...");
     ponte_chiudi();   // lo scaricamento apre la sua connessione, e la memoria (AES, PSRAM) e' scarsa (LEZIONI_OROLOGIO.md)
     scarico_in_corso = true;
-    // Col telefono collegato la wifi puo' essere spenta (07/12/2026): l'aggiornamento si scarica sempre dalla wifi.
-    if (!rete_sveglia() || !rete_attendi(60000)) {
+    // Col telefono collegato o con la wifi spenta dalle Impostazioni (07 e 08/12/2026): l'aggiornamento si scarica sempre dalla
+    // wifi, accesa per l'occasione (rete_forza) e rilasciata a ogni uscita, poi ritocco la rispegne.
+    if (!rete_forza(true) || !rete_attendi(60000)) {
         scarico_in_corso = false;
+        rete_forza(false);
         errore_msg("aggiorna", "Aggiornamento: serve la wifi"); vibra(250); return;
     }
     aggiorna_esito_t e = aggiorna_scarica(u->valuestring, (size_t)d->valuedouble, s->valuestring, avanzamento);
     scarico_in_corso = false;
+    rete_forza(false);
     if (e != AGGIORNA_OK) { errore_msg("aggiorna", aggiorna_esito_testo(e)); vibra(250); return; }
     messaggio("Aggiornato e verificato: riavvio");
     vibra_due();
@@ -2084,7 +2092,7 @@ static void dialogo(void *arg)
             // Niente in coda: e' il momento della telemetria, se la voce non sta lavorando e la wifi c'e'. In Risparmio (29/11/2026)
             // a schermo spento non parte da sola, nemmeno a ritentare: gli eventi aspettano nella coda (poche voci) lo schermo
             // acceso, che c'e' quasi sempre nei 30 s dopo un giro di voce o un errore, cioe' quando nascono.
-            if (!voce_occupata && (!schermo_spento || consumo == CONSUMO_IN_ASCOLTO) && rete_fase() == RETE_COLLEGATA
+            if (!voce_occupata && (!schermo_spento || consumo == CONSUMO_IN_ASCOLTO) && in_linea_rete()
                 && memoria_abbinato() && telemetria_da_mandare() && (int32_t)(adesso_ms() - telemetria_dopo) >= 0) {
                 if (telemetria_manda()) { telemetria_attesa = TELEMETRIA_RIPROVA_MS; telemetria_dopo = adesso_ms() + TELEMETRIA_PAUSA_MS; }
                 else { telemetria_dopo = adesso_ms() + telemetria_attesa; telemetria_attesa = telemetria_attesa >= TELEMETRIA_RIPROVA_MAX_MS / 2 ? TELEMETRIA_RIPROVA_MAX_MS : telemetria_attesa * 2; }
@@ -3071,7 +3079,7 @@ static void ritocco(void *arg)
         // Schermata dell'assistente (29/11/2026): il punto quando serve (punto_da_chiedere) e ogni PUNTO_OGNI_MS a schermo acceso,
         // sbloccato e con la wifi; mai mentre la voce lavora (si riprova al giro dopo). Poi il "visto".
         const uint32_t t = adesso_ms();
-        const bool in_linea = sbloccato && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata;
+        const bool in_linea = sbloccato && memoria_abbinato() && in_linea_rete() && !voce_occupata;
         if (in_linea && !schermo_spento && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
             punto_da_chiedere = false;
             punto_chiesto_ms = t;
@@ -3101,7 +3109,8 @@ static void ritocco(void *arg)
         rete_cura();
         // Col telefono collegato (07/12/2026) i messaggi passano di li': wifi spenta anche a schermo acceso, salvo aggiornamenti
         // e schermata Wifi. Se il telefono non risponde, ponte_manda la riaccende da solo.
-        if (telefono_pronto() && !scarico_in_corso && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
+        // Wifi spenta dalle Impostazioni (08/12/2026): sempre a riposo, salvo aggiornamento, schermata Wifi e programma in prova.
+        if ((telefono_pronto() || !rete_attiva()) && !scarico_in_corso && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
             rete_dormi();
         } else if (consumo == CONSUMO_RISPARMIO && schermo_spento && !voce_occupata && !audio_in_uso && !scarico_in_corso && ascolto_s < 0
             && uxQueueMessagesWaiting(richieste) == 0 && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
