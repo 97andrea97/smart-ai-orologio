@@ -269,6 +269,9 @@ static int evento(struct ble_gap_event *ev, void *arg)
         sicuro = iscritto = false;
         stato = "collegato, abbinamento in corso";
         ble_gap_security_initiate(ev->connect.conn_handle);   // un telefono gia' abbinato riprende la cifratura subito
+        // Pacchetti radio da 251 byte invece di 27: una busta passa in un decimo dei pacchetti (non tutti i telefoni lo
+        // chiedono da soli). Se il telefono non lo regge, si resta a 27 senza errori.
+        ble_gap_set_data_len(ev->connect.conn_handle, 251, 2120);
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         conn = BLE_HS_CONN_HANDLE_NONE;
