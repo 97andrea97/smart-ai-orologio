@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <sys/time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -1025,6 +1026,20 @@ static void silenzio_leggi(const cJSON *r)
     if (si != voce_silenziata) silenzio_imposta(si, false);
 }
 
+// `ts` di una risposta a "punto" (08/12/2026): l'ora del PC in secondi dal 1970. Con la wifi spenta SNTP non c'e', e senza questo
+// l'ora resterebbe `--:--`: si regola l'orologio se manca o se sbaglia di piu' di 30 s. Il fuso lo imposta rete_avvia.
+static void ora_leggi(const cJSON *r)
+{
+    const cJSON *x = cJSON_GetObjectItemCaseSensitive(r, "ts");
+    if (!cJSON_IsNumber(x) || x->valuedouble < 1700000000.0) return;
+    const time_t pc = (time_t)x->valuedouble;
+    const time_t qui = time(NULL);
+    if (qui > pc + 30 || qui < pc - 30) {
+        struct timeval tv = { .tv_sec = pc, .tv_usec = 0 };
+        settimeofday(&tv, NULL);
+    }
+}
+
 static void tocco_letto_tutto(lv_event_t *e)
 {
     (void)e;
@@ -1274,6 +1289,7 @@ static void scelta_riaccendi(void)
 static void punto_ricevi(const cJSON *r)
 {
     silenzio_leggi(r);   // lo stato della voce vale anche se il punto non cambia (scelta del 03/12/2026)
+    ora_leggi(r);
     if (!punto || !punto_nuovo) return;
     punto_t *q = punto_nuovo;
     memset(q, 0, sizeof *q);

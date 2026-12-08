@@ -20,7 +20,7 @@ da solo le risposte (vibrazione e avvisi restano; Ripeti, premuto apposta, funzi
 Nelle Impostazioni c'e' l'interruttore **Wifi** (spenta o accesa, salvata nella memoria del dispositivo) e il tasto **Reti wifi**
 per scegliere la rete; il tasto Wifi in alto non c'e' piu'. Di partenza la radio e' spenta e tutto passa dal Bluetooth col telefono.
 Per gli aggiornamenti la wifi si accende da sola e poi si rispegne; senza telefono e con la wifi spenta i messaggi non partono.
-L'ora viene da internet: a wifi spenta resta `--:--` finche' non si accende.
+L'ora viene da internet (SNTP) o, a wifi spenta, dal PC attraverso il telefono (campo `ts` della risposta a `punto`).
 
 Il PC puo' offrire anche **Google** fra i motori di risposta (voce `Risponde` nelle Impostazioni, come Scaleway e Claude API).
 
