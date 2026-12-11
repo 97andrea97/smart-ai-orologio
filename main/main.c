@@ -1344,6 +1344,17 @@ static void scelta_riaccendi(void)
 // e solo se il punto e' cambiato (id, quando o letto). Un punto con id nuovo, voce pronta e non letto si annuncia secondo la
 // modalita': Volume lo legge, Vibrazione vibra una volta, Silenzioso niente. Col pannello di una risposta aperto non si
 // annuncia (quella risposta si e' appena sentita o vista) e l'id conta come gia' annunciato.
+// Il punto non e' arrivato (11/12/2026): finche' non se n'e' mai disegnato uno, al posto di "Chiedo al PC..." il motivo,
+// cosi' la schermata non resta ferma senza dire perche'. Un punto gia' disegnato resta com'e'.
+static void punto_non_arrivato(const char *testo)
+{
+    if (!sezioni || disegnato_id[0]) return;
+    bsp_display_lock(0);
+    lv_obj_clean(sezioni);
+    lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), testo);
+    bsp_display_unlock();
+}
+
 static void punto_ricevi(const cJSON *r)
 {
     silenzio_leggi(r);   // lo stato della voce vale anche se il punto non cambia (scelta del 03/12/2026)
@@ -2208,6 +2219,7 @@ static void dialogo(void *arg)
         else {
             if (strstr(r.json, "\"silenzioso\"")) silenzio_imposta(silenzio_prima, true);   // rete o ponte: l'icona torna com'era
             if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
+            else if (strstr(r.json, "\"punto\"")) punto_non_arrivato(ponte_esito_testo(e));
         }
         memset(&r, 0, sizeof r);
         memset(con, 0, sizeof con);
