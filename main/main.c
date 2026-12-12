@@ -241,15 +241,14 @@ static void aggiorna_bloccato(void)
 {
     const char *r;
     switch (rete_fase()) {
-        case RETE_COLLEGATA: r = "wifi ok"; break;
-        case RETE_IN_COLLEGAMENTO: r = "wifi..."; break;
-        case RETE_NESSUNA_SALVATA: r = "nessun wifi"; break;
-        default: r = telefono_pronto() ? "telefono ok" : "wifi spento"; break;
+        // 13/12/2026: la via attiva verso il PC, senza il nome della rete (la sola rete tenuta e' l'hotspot del telefono).
+        case RETE_COLLEGATA: r = "hotspot ok"; break;
+        case RETE_IN_COLLEGAMENTO: r = telefono_pronto() ? "bluetooth ok" : "hotspot..."; break;
+        default: r = telefono_pronto() ? "bluetooth ok" : "scollegato"; break;
     }
     char batt[16] = "--%";
     if (batt_percento >= 0) snprintf(batt, sizeof batt, "%d%%%s", batt_percento, batt_in_carica ? "+" : "");
-    // Il nome della rete solo a wifi collegata (12/12/2026: con la wifi spenta compariva quello dell'ultima provata).
-    lv_label_set_text_fmt(etichetta_stato, "%s   %s  %s", batt, r, rete_fase() == RETE_COLLEGATA ? rete_nome() : "");
+    lv_label_set_text_fmt(etichetta_stato, "%s   %s", batt, r);
     bool bassa = batt_percento >= 0 && batt_percento <= BATTERIA_BASSA_PERCENTO && !batt_in_carica;
     lv_obj_set_style_text_color(etichetta_stato, lv_color_hex(bassa ? COLORE_BATT_BASSA : COLORE_STATO), 0);
     time_t adesso = time(NULL);
