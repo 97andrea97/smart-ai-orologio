@@ -248,7 +248,8 @@ static void aggiorna_bloccato(void)
     }
     char batt[16] = "--%";
     if (batt_percento >= 0) snprintf(batt, sizeof batt, "%d%%%s", batt_percento, batt_in_carica ? "+" : "");
-    lv_label_set_text_fmt(etichetta_stato, "%s   %s  %s", batt, r, rete_nome());
+    // Il nome della rete solo a wifi collegata (12/12/2026: con la wifi spenta compariva quello dell'ultima provata).
+    lv_label_set_text_fmt(etichetta_stato, "%s   %s  %s", batt, r, rete_fase() == RETE_COLLEGATA ? rete_nome() : "");
     bool bassa = batt_percento >= 0 && batt_percento <= BATTERIA_BASSA_PERCENTO && !batt_in_carica;
     lv_obj_set_style_text_color(etichetta_stato, lv_color_hex(bassa ? COLORE_BATT_BASSA : COLORE_STATO), 0);
     time_t adesso = time(NULL);
@@ -2336,14 +2337,27 @@ static void tempi_telemetria(int esito)
         .connessioni = ora.collegamenti - rete_inizio_giro.collegamenti,
         .apertura = ora.ms_apertura - rete_inizio_giro.ms_apertura,
         .su = bps_su, .giu = bps_giu, .cod = cod_giro, .primo_suono = ms_primo_suono,
+        .telefono = ora.telefono - rete_inizio_giro.telefono,
     };
     telemetria_tempi(&t);
 }
 
-// La riga dei tempi, "invio 3,2 s, risposta dopo 9,8 s, scarico 4,1 s" (senza lo scarico se la voce non e' stata scaricata).
+// La strada del giro (12/12/2026): telefono via Bluetooth, wifi, o
+// tutte e due se a meta' giro il telefono non ha consegnato e si e' ripiegato sulla wifi.
+static const char *strada_giro(void)
+{
+    rete_statistiche_t ora;
+    rete_statistiche(&ora);
+    const bool tel = ora.telefono != rete_inizio_giro.telefono, wifi = ora.richieste != rete_inizio_giro.richieste;
+    return tel && wifi ? "telefono e wifi" : tel ? "telefono" : wifi ? "wifi" : "";
+}
+
+// La riga dei tempi, "telefono: invio 3,2 s, risposta dopo 9,8 s, scarico 4,1 s" (senza lo scarico se la voce non e' stata
+// scaricata, senza la strada se non si sa).
 static void riga_tempi(char *dst, size_t cap, bool con_scarico)
 {
-    int n = snprintf(dst, cap, "invio %u,%u s, risposta dopo %u,%u s", DECIMI(ms_invio), DECIMI(ms_attesa));
+    const char *s = strada_giro();
+    int n = snprintf(dst, cap, "%s%sinvio %u,%u s, risposta dopo %u,%u s", s, *s ? ": " : "", DECIMI(ms_invio), DECIMI(ms_attesa));
     if (con_scarico && n > 0 && (size_t)n < cap) snprintf(dst + n, cap - (size_t)n, ", scarico %u,%u s", DECIMI(ms_scarico));
 }
 
