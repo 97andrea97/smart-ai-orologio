@@ -1071,6 +1071,8 @@ static void tocco_silenzio(lv_event_t *e)
         return;
     }
     voce_silenziata = nuovo;
+    // 13/12/2026: zittire ferma anche la lettura in corso, come Ripeti.
+    if (nuovo && leggendo) { voce_in_pausa = false; pausa_dal = 0; ferma_ascolto = true; }
     silenzio_icona_bloccato();
     vibra(30);
 }
