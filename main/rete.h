@@ -19,6 +19,8 @@ void rete_statistiche(rete_statistiche_t *s);
 int rete_segnale(void);
 // Rilegge le reti salvate e ricomincia a collegarsi (dopo che la pagina ne ha aggiunta una).
 void rete_ricarica(void);
+// Come rete_ricarica dopo che il PC ha tolto delle reti, ma con la wifi che dorme rilegge soltanto (non la sveglia).
+void rete_reti_tolte(void);
 // Schermata Wifi dell'orologio (27/11/2026, wifi_schermo.c). rete_pausa(true) ferma il giro fra le reti salvate (la
 // scansione fallisce mentre ne prova una), rete_pausa(false) lo fa ripartire. rete_ricarica_prima rilegge le reti salvate
 // e prova per prima `ssid`; rete_esito_nuova: -1 in corso, 0 collegata, altrimenti il motivo del rifiuto

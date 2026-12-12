@@ -583,6 +583,13 @@ void rete_ricarica(void)
     else prova_rete(0);
 }
 
+// Reti tolte dal PC (13/12/2026, main.c reti_leggi): con la wifi che dorme si rilegge soltanto, senza svegliare la radio.
+void rete_reti_tolte(void)
+{
+    if (dorme) rileggi_reti();
+    else rete_ricarica();
+}
+
 // ---- schermata Wifi (wifi_schermo.c) ----------------------------------------------------------------
 
 void rete_pausa(bool si)

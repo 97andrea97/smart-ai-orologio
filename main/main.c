@@ -1100,6 +1100,28 @@ static void ora_leggi(const cJSON *r)
     }
 }
 
+// `rw` di una risposta a "punto" (13/12/2026): i nomi delle sole reti da tenere, dal PC (nel firmware pubblico non c'e' nessun
+// nome). Le altre salvate si tolgono, ma solo se almeno una di quelle da tenere e' gia' salvata: un elenco sbagliato non lascia
+// l'orologio senza reti. Senza il campo non cambia niente.
+static void reti_leggi(const cJSON *r)
+{
+    const cJSON *w = cJSON_GetObjectItemCaseSensitive(r, "rw");
+    if (!cJSON_IsArray(w) || cJSON_GetArraySize(w) == 0) return;
+    rete_t salvate[MAX_RETI];
+    const int n = memoria_reti(salvate);
+    bool tenere[MAX_RETI] = { false };
+    int tenute = 0;
+    for (int i = 0; i < n; i++) {
+        const cJSON *x;
+        cJSON_ArrayForEach(x, w) if (cJSON_IsString(x) && strcmp(x->valuestring, salvate[i].ssid) == 0) tenere[i] = true;
+        if (tenere[i]) tenute++;
+    }
+    bool tolte = false;
+    if (tenute > 0) for (int i = 0; i < n; i++) if (!tenere[i] && memoria_togli_rete(salvate[i].ssid)) tolte = true;
+    memset(salvate, 0, sizeof salvate);   // dentro ci sono le password
+    if (tolte) rete_reti_tolte();
+}
+
 static void tocco_letto_tutto(lv_event_t *e)
 {
     (void)e;
@@ -1361,6 +1383,7 @@ static void punto_ricevi(const cJSON *r)
 {
     silenzio_leggi(r);   // lo stato della voce vale anche se il punto non cambia (scelta del 03/12/2026)
     ora_leggi(r);
+    reti_leggi(r);
     if (!punto || !punto_nuovo) return;
     punto_t *q = punto_nuovo;
     memset(q, 0, sizeof *q);
