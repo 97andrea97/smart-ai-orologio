@@ -240,13 +240,11 @@ static bool in_linea_rete(void) { return rete_fase() == RETE_COLLEGATA || telefo
 
 static void aggiorna_bloccato(void)
 {
-    const char *r;
-    switch (rete_fase()) {
-        // 13/12/2026: la via attiva verso il PC, senza il nome della rete (la sola rete tenuta e' l'hotspot del telefono).
-        case RETE_COLLEGATA: r = "hotspot ok"; break;
-        case RETE_IN_COLLEGAMENTO: r = telefono_pronto() ? "bluetooth ok" : "hotspot..."; break;
-        default: r = telefono_pronto() ? "bluetooth ok" : "scollegato"; break;
-    }
+    // 13/12/2026: un'icona per via, solo se davvero collegata (wifi: una rete qualsiasi; Bluetooth: telefono abbinato e in
+    // ascolto). Senza nessuna delle due, "scollegato".
+    const bool wifi = rete_fase() == RETE_COLLEGATA, bt = telefono_pronto();
+    const char *r = wifi && bt ? LV_SYMBOL_WIFI "  " LV_SYMBOL_BLUETOOTH : wifi ? LV_SYMBOL_WIFI : bt ? LV_SYMBOL_BLUETOOTH
+                  : rete_fase() == RETE_IN_COLLEGAMENTO ? "" : "scollegato";
     char batt[16] = "--%";
     if (batt_percento >= 0) snprintf(batt, sizeof batt, "%d%%%s", batt_percento, batt_in_carica ? "+" : "");
     lv_label_set_text_fmt(etichetta_stato, "%s   %s", batt, r);
