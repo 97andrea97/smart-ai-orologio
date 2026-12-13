@@ -188,10 +188,13 @@ static int batt_mv = -1;   // tensione in millivolt, -1 = non letta
 // carica, tensione, schermo acceso adesso, secondi di schermo acceso e secondi dall'avvio, versione).
 // Dal 29/11/2026 NON c'e' piu' il rapporto autonomo ogni 10 minuti ({"t":"batteria"} mandato da solo): "inutile, lo deve fare
 // semmai solo quando comunica per altro di necessario". La batteria viaggia dentro i messaggi che l'orologio manda gia' per altro.
-// Un messaggio con "batt" in coda: il piu' lungo (aggiorna, 75 caratteri) piu' "batt" (al massimo circa 110).
-#define RICHIESTA_CON_BATTERIA 256
+// Un messaggio con "batt" in coda: il piu' lungo (aggiorna, 75 caratteri) piu' "batt" (al massimo circa 170 dal 13/12/2026).
+#define RICHIESTA_CON_BATTERIA 320
 static volatile uint32_t acceso_ms = 0;    // millisecondi di schermo acceso dall'avvio, fino all'ultimo spegnimento
 static volatile uint32_t acceso_dal = 0;   // quando si e' acceso l'ultima volta (all'avvio e' acceso)
+// Cosa resta acceso (13/12/2026, consumo da capire): millisecondi dall'avvio col processore a 240 MHz, con la radio wifi accesa e
+// col telefono collegato in Bluetooth. Li somma `ritocco` a ogni giro (2 s: l'errore e' di un giro), vanno al PC in "batt".
+static uint32_t veloce_tot_ms = 0, wifi_tot_ms = 0, telefono_tot_ms = 0;
 
 // 160 (29/11/2026, era 96): ci sta "approva" con id e segreto (circa 132 caratteri).
 typedef struct { char json[160]; } richiesta_t;
@@ -344,10 +347,12 @@ static const char *con_batteria(const char *json, char *fuori, size_t cap)
 {
     size_t n = strlen(json);
     if (batt_percento < 0 || n < 2 || json[n - 1] != '}') return json;
-    int k = snprintf(fuori, cap, "%.*s,\"batt\":{\"p\":%d,\"c\":%d,\"mv\":%d,\"s\":%d,\"a\":%lu,\"u\":%lu,\"v\":\"%.24s\"}}",
+    int k = snprintf(fuori, cap, "%.*s,\"batt\":{\"p\":%d,\"c\":%d,\"mv\":%d,\"s\":%d,\"a\":%lu,\"u\":%lu,\"f\":%lu,\"w\":%lu,\"b\":%lu,"
+                     "\"v\":\"%.24s\"}}",
                      (int)(n - 1), json, batt_percento, batt_in_carica ? 1 : 0, batt_mv, schermo_spento ? 0 : 1,
                      (unsigned long)secondi_acceso(), (unsigned long)(xTaskGetTickCount() / configTICK_RATE_HZ),
-                     esp_app_get_description()->version);
+                     (unsigned long)(veloce_tot_ms / 1000), (unsigned long)(wifi_tot_ms / 1000),
+                     (unsigned long)(telefono_tot_ms / 1000), esp_app_get_description()->version);
     if (k < 0 || (size_t)k >= cap) return json;
     return fuori;
 }
@@ -3238,7 +3243,15 @@ static void memoria_pile(void)
 static void ritocco(void *arg)
 {
     (void)arg;
+    uint32_t giro_prima = adesso_ms();
     for (int giro = 0;; giro++) {
+        {   // Cosa e' rimasto acceso nel giro appena passato (stato letto adesso: l'errore e' di un giro).
+            const uint32_t ora = adesso_ms(), d = ora - giro_prima;
+            giro_prima = ora;
+            if (veloce_preso) veloce_tot_ms += d;
+            if (rete_fase() != RETE_SPENTA) wifi_tot_ms += d;
+            if (telefono_pronto()) telefono_tot_ms += d;
+        }
         if (giro % LETTURA_BATTERIA_OGNI == 0) {
             int p; bool c;
             int mv;
