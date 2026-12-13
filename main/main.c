@@ -3199,6 +3199,8 @@ static void cura_batteria(int p, bool c)
 // Memoria interna (07/12/2026): il Bluetooth chiede circa 24 KB interni e all'avvio non li trovava. Una riga per fase
 // dell'avvio e una ogni 30 s con il minimo raggiunto e il margine delle pile, sul cavo, per sapere dove va la memoria.
 static bool telefono_tentato;
+#define TELEFONO_TENTATIVI 10
+static int telefono_tentativi, telefono_prossimo;
 
 static void memoria_fase(const char *fase)
 {
@@ -3263,11 +3265,16 @@ static void ritocco(void *arg)
         punto_visto_controlla(t);
         // Bluetooth col telefono (07/12/2026) dopo l'avvio: app_main ha gia' restituito la sua pila, e un programma nuovo e' gia'
         // stato confermato dal PC (la stretta di mano sicura col PC chiede memoria interna: mai contenderla al primo collegamento).
-        if (!telefono_tentato && giro >= 2 && !aggiorna_in_prova()) {
-            telefono_tentato = true;
+        // 13/12/2026: con d0341de all'avvio mancavano 12 KB interni e il Bluetooth restava spento fino al riavvio. Prima di ogni
+        // tentativo si chiude la connessione sicura col ponte (tiene memoria interna); se si ritira si riprova ogni minuto,
+        // fino a TELEFONO_TENTATIVI volte, mai mentre la voce lavora.
+        if (!telefono_tentato && giro >= 2 && giro >= telefono_prossimo && !aggiorna_in_prova() && !voce_occupata) {
+            ponte_chiudi();
             memoria_fase("prima del Bluetooth");
-            telefono_avvia(messaggio);
+            const bool ok = telefono_avvia(messaggio);
             memoria_fase("dopo il Bluetooth");
+            if (ok || ++telefono_tentativi >= TELEFONO_TENTATIVI) telefono_tentato = true;
+            else telefono_prossimo = giro + 30;
         }
         if (giro % 15 == 0) memoria_pile();
         // Wifi spenta a schermo spento (02/12/2026, Risparmio): l'orologio si comporta quasi da spento finche' PWR riaccende lo

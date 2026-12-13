@@ -376,19 +376,20 @@ static void compito_host(void *arg)
     nimble_port_freertos_deinit();
 }
 
-void telefono_avvia(void (*avviso)(const char *testo))
+bool telefono_avvia(void (*avviso)(const char *testo))
 {
     char riga[80];
+    if (avviato) return true;
     avviso_cb = avviso;
-    eventi = xEventGroupCreate();
-    blocco = xSemaphoreCreateMutex();
+    if (!eventi) eventi = xEventGroupCreate();   // una volta sola: l'avvio si puo' ritentare (13/12/2026)
+    if (!blocco) blocco = xSemaphoreCreateMutex();
     const size_t prima = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     if (!eventi || !blocco || prima < INTERNA_PRIMA_MIN) {
         stato = "spento: poca memoria";
         snprintf(riga, sizeof riga, "non avviato, memoria interna %u", (unsigned)prima);
         ESP_LOGW(TAG, "%s", riga);
         telemetria_errore("telefono", riga);
-        return;
+        return false;
     }
     const esp_err_t e = nimble_port_init();
     if (e != ESP_OK) {
@@ -396,7 +397,7 @@ void telefono_avvia(void (*avviso)(const char *testo))
         snprintf(riga, sizeof riga, "non avviato: %s, memoria interna %u", esp_err_to_name(e), (unsigned)prima);
         ESP_LOGW(TAG, "%s", riga);
         telemetria_errore("telefono", riga);
-        return;
+        return false;
     }
     ble_hs_cfg.reset_cb = azzerato;
     ble_hs_cfg.sync_cb = sincronizzato;
@@ -419,7 +420,7 @@ void telefono_avvia(void (*avviso)(const char *testo))
         stato = "spento: errore";
         snprintf(riga, sizeof riga, "servizio non registrato: %d", rc);
         telemetria_errore("telefono", riga);
-        return;
+        return false;
     }
     ble_store_config_init();
     const size_t controllore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -429,7 +430,7 @@ void telefono_avvia(void (*avviso)(const char *testo))
         snprintf(riga, sizeof riga, "ritirato, memoria interna %u -> %u", (unsigned)prima, (unsigned)controllore);
         ESP_LOGW(TAG, "%s", riga);
         telemetria_errore("telefono", riga);
-        return;
+        return false;
     }
     nimble_port_freertos_init(compito_host);
     const size_t dopo = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -437,4 +438,5 @@ void telefono_avvia(void (*avviso)(const char *testo))
     snprintf(riga, sizeof riga, "avviato, memoria interna %u -> %u -> %u", (unsigned)prima, (unsigned)controllore, (unsigned)dopo);
     ESP_LOGI(TAG, "%s", riga);
     telemetria_errore("telefono", riga);
+    return true;
 }
