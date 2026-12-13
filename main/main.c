@@ -2775,6 +2775,71 @@ static bool risposta_incompleta(const char *risposta)
     return si;
 }
 
+// ---- conferma a voce (13/12/2026, PROTOCOLLO.md del PC "Conferma a voce") ----------------------------------------------
+// Appena il PC riceve il messaggio, una frase breve ("ok, ci penso") se la risposta all'ultimo pezzo porta "ca" (l'indice della
+// frase: il PC lo manda solo con la preferenza accesa). Solo in Volume e non silenziata. La frase si chiede una volta
+// (voce_conferma, un pezzo IMA) e resta nella PSRAM fino al riavvio: dalla seconda volta suona subito, senza rete.
+#define CONFERME_MAX 8
+#define CONFERMA_MAX_CAMPIONI ((size_t)3 * VOCE_HZ)
+static int16_t *conferma_pcm[CONFERME_MAX];
+static size_t conferma_n[CONFERME_MAX];
+static volatile int conferma_da_dire = -1;   // la scrive registra_e_manda, la consuma `parla`
+
+// Scarica la frase `i` nella cache. false (con una riga nel log) se non arriva o non e' nel formato atteso.
+static bool scarica_conferma(int i)
+{
+    char *buf = (char *)heap_caps_malloc(RISPOSTA_AUDIO_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return false;
+    char json[64];
+    snprintf(json, sizeof json, "{\"t\":\"voce_conferma\",\"i\":%d,\"cod\":\"ima\"}", i);
+    const ponte_esito_t e = ponte_scambia(json, buf, RISPOSTA_AUDIO_CAP);
+    const char *motivo = e == PONTE_OK ? NULL : ponte_esito_testo(e);
+    cJSON *r = motivo ? NULL : cJSON_Parse(buf);
+    free(buf);
+    int16_t *pcm = NULL;
+    size_t n = 0;
+    if (!motivo) {
+        cJSON *hz = r ? cJSON_GetObjectItemCaseSensitive(r, "hz") : NULL;
+        cJSON *cod = r ? cJSON_GetObjectItemCaseSensitive(r, "cod") : NULL;
+        cJSON *nn = r ? cJSON_GetObjectItemCaseSensitive(r, "n") : NULL;
+        cJSON *p = r ? cJSON_GetObjectItemCaseSensitive(r, "pcm") : NULL;
+        if (!r || !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ok")) || !cJSON_IsNumber(hz) || hz->valueint != VOCE_HZ
+            || !cJSON_IsString(cod) || strcmp(cod->valuestring, "ima") != 0 || !cJSON_IsString(p)
+            || !cJSON_IsNumber(nn) || nn->valuedouble < 1 || nn->valuedouble > (double)CONFERMA_MAX_CAMPIONI) {
+            motivo = "formato";
+        } else {
+            n = (size_t)nn->valuedouble;
+            uint8_t *adpcm = heap_caps_malloc(VOCE_ADPCM_BYTE(n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            pcm = (int16_t *)heap_caps_malloc(n * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            size_t scritti = 0;
+            if (!adpcm || !pcm) motivo = "PSRAM piena";
+            else if (mbedtls_base64_decode(adpcm, VOCE_ADPCM_BYTE(n), &scritti, (const unsigned char *)p->valuestring, strlen(p->valuestring)) != 0
+                     || !voce_adpcm_decodifica(adpcm, scritti, n, pcm)) motivo = "arrivata male";
+            free(adpcm);
+        }
+    }
+    cJSON_Delete(r);
+    if (motivo) { free(pcm); ESP_LOGW(TAG, "conferma a voce %d non scaricata: %s", i, motivo); return false; }
+    conferma_pcm[i] = pcm;
+    conferma_n[i] = n;
+    return true;
+}
+
+static bool continua_conferma(void) { return !ferma_ascolto && !leggi_boot(); }
+
+// Dal compito `parla`, con audio_in_uso gia' alzato e i posti vuoti.
+static void di_conferma(int i)
+{
+    if (i < 0 || i >= CONFERME_MAX) return;
+    if (!conferma_pcm[i]) {
+        const bool ok = scarica_conferma(i);
+        ponte_chiudi();   // la connessione sicura usa la RAM interna che serve all'altoparlante (come ascolta_risposta)
+        if (!ok) return;
+    }
+    if (!voce_riproduci(conferma_pcm[i], conferma_n[i], NULL, NULL, continua_conferma))
+        ESP_LOGW(TAG, "conferma a voce non suonata: %s", voce_errore());
+}
+
 // Manda la registrazione del posto `g` (gia' cominciata da `orecchio`): i pezzi mentre registra, il resto al rilascio. Torna
 // true se c'e' un messaggio di cui seguire la risposta. Il posto si libera sempre prima di tornare.
 static bool registra_e_manda(registrazione_t *g, char *risposta)
@@ -2896,6 +2961,8 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     }
     snprintf(id_voce, sizeof id_voce, "%s", id->valuestring);
     riprova_voce = riprova_da(r);
+    cJSON *ca = cJSON_GetObjectItemCaseSensitive(r, "ca");
+    if (cJSON_IsNumber(ca) && modalita == MODALITA_VOLUME && !voce_silenziata) conferma_da_dire = ca->valueint;
     cJSON_Delete(r);
     voce_dal = adesso_ms();
     errori_voce = 0;
@@ -2936,6 +3003,21 @@ static void parla(void *arg)
             if (libero && !voce_tono(continua_tono)) ESP_LOGW(TAG, "bip del volume non suonato: %s", voce_errore());
             audio_in_uso = false;
             continue;
+        }
+        // Conferma a voce (13/12/2026): come il bip, mai mentre si registra o BOOT e' giu'; un messaggio nuovo la salta.
+        if (conferma_da_dire >= 0) {
+            const int i = conferma_da_dire;
+            conferma_da_dire = -1;
+            if (!g) {
+                voce_occupata = true;
+                audio_in_uso = true;
+                __sync_synchronize();
+                bool libero = gpio_get_level(TASTO_BOOT) != 0;
+                for (int k = 0; k < POSTI_REGISTRAZIONE; k++) if (posti[k].pieno) libero = false;
+                if (libero) di_conferma(i);
+                audio_in_uso = false;
+                continue;
+            }
         }
         // Ascolta (29/11/2026): la risposta di id_voce letta a richiesta, qui nel compito che usa l'altoparlante, mai mentre si
         // registra; stesso percorso della lettura automatica (voce_audio, suona mentre scarica), BOOT o Chiudi la fermano.
