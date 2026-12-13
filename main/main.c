@@ -850,11 +850,11 @@ static void scrivi_motore_bloccato(void)
     const int v = modello_effettivo(m), ef = effort_effettivo();
     if (tasto_modello) {
         visibile(tasto_modello, punto && punto->nmv[m] > 0);
-        lv_label_set_text_fmt(tasto_modello_testo, "Modello: %s", v >= 0 ? punto->mv[m][v] : "dal PC");
+        lv_label_set_text_fmt(tasto_modello_testo, "Modello: %s", v >= 0 ? punto->mv[m][v] : "automatico");   // 13/12/2026: lo sceglie l'assistente per il compito (era "dal PC")
     }
     if (tasto_effort) {
         visibile(tasto_effort, m == MOTORE_CLAUDE && punto && punto->nef > 0);
-        lv_label_set_text_fmt(tasto_effort_testo, "Effort: %s", ef >= 0 ? punto->ef[ef] : "dal PC");
+        lv_label_set_text_fmt(tasto_effort_testo, "Effort: %s", ef >= 0 ? punto->ef[ef] : "automatico");   // 13/12/2026: lo sceglie l'assistente per il compito (era "dal PC")
     }
 }
 static char scelta_inviata[33];                       // la domanda a cui si e' appena risposto: finche' c'e' nel messaggio i suoi tasti restano spenti (col blocco di LVGL)
@@ -1003,7 +1003,7 @@ static void tocco_motore(lv_event_t *e)
     vibra(30);
 }
 
-// Modello ed effort (08/12/2026): un tocco passa al prossimo dell'elenco del PC; dopo l'ultimo torna "dal PC". Blocco di LVGL gia' preso.
+// Modello ed effort (08/12/2026): un tocco passa al prossimo dell'elenco del PC; dopo l'ultimo torna "automatico". Blocco di LVGL gia' preso.
 static void tocco_modello(lv_event_t *e)
 {
     (void)e;
@@ -1528,11 +1528,9 @@ static void punto_visto_controlla(uint32_t t)
 // dell'assistente, una scheda per richiesta; una richiesta nuova vibra in ogni modalita' tranne Silenzioso.
 #define RICHIESTE_MAX 3                       // OROLOGIO_RICHIESTE_MAX del PC: le altre restano sul telefono
 // Ogni quanto, a schermo spento e in modalita' In ascolto, si chiedono le richieste (il PC non puo' chiamare l'orologio: e'
-// l'orologio che chiede). Assoluto: e' il tempo d'attesa accettabile per un'approvazione (una pubblicazione che aspetta un si'
-// da mezzo minuto), non una percentuale di niente. Da ritarare con le misure della batteria (il PC le calcola per versione e
-// per modalita', PROTOCOLLO.md "Batteria"): ogni chiamata costa una connessione al ponte, perche' a 30 s la connessione sicura
-// aperta e' gia' chiusa (RIUSO_MAX_FERMA_MS di rete.c e' 15 s).
-#define RICHIESTE_SPENTO_OGNI_MS 30000
+// l'orologio che chiede). Assoluto: e' il tempo d'attesa accettabile per un'approvazione. 13/12/2026, scelta dell'utente per la
+// batteria: ogni 15 minuti (era 30 s); con lo schermo acceso si chiede subito (punto_da_chiedere) e poi a ogni PUNTO_OGNI_MS.
+#define RICHIESTE_SPENTO_OGNI_MS (15u * 60u * 1000u)
 #define CONFERMA_MS   5000                    // il tempo per il secondo tocco ("Confermo"), poi torna "Si'"
 // Una richiesta di diventare approvatore vive sul PC VITA_RICHIESTA_SERRATURA_MS (10 minuti) e ne resta una sola in attesa:
 // rimandarla piu' spesso farebbe solo suonare il telefono di nuovo. Lo stesso numero, non scalato.
@@ -1861,9 +1859,9 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     tasto_motore = tasto_impostazione(impostazioni, testo, tocco_motore, &tasto_motore_testo);
     lv_obj_add_flag(tasto_motore, LV_OBJ_FLAG_HIDDEN);
     // Modello ed effort (08/12/2026): subito sotto, nascosti finche' il PC non manda gli elenchi (scrivi_motore_bloccato).
-    tasto_modello = tasto_impostazione(impostazioni, "Modello: dal PC", tocco_modello, &tasto_modello_testo);
+    tasto_modello = tasto_impostazione(impostazioni, "Modello: automatico", tocco_modello, &tasto_modello_testo);
     lv_obj_add_flag(tasto_modello, LV_OBJ_FLAG_HIDDEN);
-    tasto_effort = tasto_impostazione(impostazioni, "Effort: dal PC", tocco_effort, &tasto_effort_testo);
+    tasto_effort = tasto_impostazione(impostazioni, "Effort: automatico", tocco_effort, &tasto_effort_testo);
     lv_obj_add_flag(tasto_effort, LV_OBJ_FLAG_HIDDEN);
     snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
     tasto_impostazione(impostazioni, testo, tocco_modalita, &tasto_modalita_testo);
@@ -3234,7 +3232,7 @@ static void ritocco(void *arg)
             spedisci("{\"t\":\"richieste\"}");   // le approvazioni, allo stesso ritmo (29/11/2026)
         } else if (in_linea && schermo_spento && consumo == CONSUMO_IN_ASCOLTO && t - richieste_chieste_ms >= RICHIESTE_SPENTO_OGNI_MS) {
             // In ascolto (29/11/2026): a schermo spento solo le richieste di approvazione, senza il punto. Una richiesta nuova
-            // vibra e accende lo schermo (richieste_ricevi). Il giro e' di 2 s: l'intervallo vero e' fra 30 e 32 s.
+            // vibra e accende lo schermo (richieste_ricevi). Ogni 15 minuti (RICHIESTE_SPENTO_OGNI_MS), con 2 s di giro in piu'.
             richieste_chieste_ms = t;
             spedisci("{\"t\":\"richieste\"}");
         }
