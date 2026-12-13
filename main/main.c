@@ -59,10 +59,11 @@ static TaskHandle_t compito_motore = NULL;
 static QueueHandle_t richieste = NULL;     // messaggi JSON da spedire al PC, uno per volta
 
 static lv_obj_t *etichetta_ora, *etichetta_stato, *etichetta_messaggio;
-// Pannello della voce: l'ultima risposta (testo_voce) con in cima la riga dei suoi tempi (etichetta_tempi), scorrevole, con Chiudi.
+// Pannello della voce: l'ultima risposta (testo_voce), scorrevole, con Chiudi. Niente tempi ne' modello sullo schermo (13/12/2026):
+// vanno al PC e nel registro.
 // Cio' che l'orologio sta facendo (registro, invio, attendo...) NON va qui ma nella fascia di stato, cioe' in etichetta_messaggio
 // sopra il pannello (26/11/2026: premere BOOT cancellava l'ultima risposta e i tempi, che servono ancora da leggere).
-static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NULL;
+static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL;
 // La fascia di stato: due righe del carattere da 18 px, e un testo piu' lungo si accorcia con "..." (il testo intero va al PC, telemetria.c).
 #define FASCIA_ALTEZZA 44
 #define FASCIA_MAX_CAR 72
@@ -2020,13 +2021,6 @@ static void disegna(void)
     lv_obj_set_style_pad_bottom(pannello_voce, 16, 0);
     lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(pannello_voce, LV_DIR_VER);
-    etichetta_tempi = lv_label_create(pannello_voce);   // prima del testo: in cima, si legge senza scorrere; nascosta finche' non c'e' un giro misurato
-    lv_obj_set_width(etichetta_tempi, 370);
-    lv_label_set_long_mode(etichetta_tempi, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(etichetta_tempi, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(etichetta_tempi, lv_color_hex(COLORE_STATO), 0);
-    lv_label_set_text(etichetta_tempi, "");
-    lv_obj_add_flag(etichetta_tempi, LV_OBJ_FLAG_HIDDEN);
     testo_voce = lv_label_create(pannello_voce);
     lv_obj_set_width(testo_voce, 370);
     lv_label_set_long_mode(testo_voce, LV_LABEL_LONG_WRAP);
@@ -2335,7 +2329,6 @@ static void rifiuto_voce(const char *motivo)
 // BOOT tenuto giu' registra subito un messaggio nuovo (il giro di `parla` vede il tasto premuto).
 // ferma_ascolto e' dichiarato accanto a tocco_chiudi_voce, che lo accende.
 static volatile bool ascolto_fermato = false;   // volatile: lo accende anche il suonatore (27/11/2026)
-static unsigned secondi_voce = 0;   // lunghezza della risposta letta, per la riga che dice che ha suonato
 // Tempi dell'ultimo giro (26/11/2026: "dall'orologio e' molto piu' lento che dal telefono" andava misurato, non indovinato):
 // durata dell'invio dell'audio, attesa fra la fine dell'invio e la risposta, scaricamento della voce. Stanno sullo schermo, in
 // cima alla risposta, in secondi e decimi, e vanno al PC in millisecondi (telemetria.c) insieme alla durata dell'ascolto e a
@@ -2346,7 +2339,6 @@ static uint32_t ms_primo_suono = 0;   // dalla prima richiesta della voce all'ap
 // sui pezzi della voce (byte in base64 / durata dello scaricamento). cod_giro: 0 PCM, 1 IMA ADPCM in salita (bit 0), in discesa (bit 1).
 static uint32_t bps_su = 0, bps_giu = 0, cod_giro = 0;
 static rete_statistiche_t rete_inizio_giro;   // la rete al momento di premere BOOT: la differenza e' il costo del giro
-#define DECIMI(ms) (unsigned)((ms) / 1000), (unsigned)(((ms) % 1000) / 100)
 
 // I tempi del giro finito al PC. `esito`: TELEMETRIA_* (come e' finita la voce).
 static void tempi_telemetria(int esito)
@@ -2362,37 +2354,6 @@ static void tempi_telemetria(int esito)
         .telefono = ora.telefono - rete_inizio_giro.telefono,
     };
     telemetria_tempi(&t);
-}
-
-// La strada del giro (12/12/2026): telefono via Bluetooth, wifi, o
-// tutte e due se a meta' giro il telefono non ha consegnato e si e' ripiegato sulla wifi.
-static const char *strada_giro(void)
-{
-    rete_statistiche_t ora;
-    rete_statistiche(&ora);
-    const bool tel = ora.telefono != rete_inizio_giro.telefono, wifi = ora.richieste != rete_inizio_giro.richieste;
-    return tel && wifi ? "telefono e wifi" : tel ? "telefono" : wifi ? "wifi" : "";
-}
-
-// La riga dei tempi, "telefono: invio 3,2 s, risposta dopo 9,8 s, scarico 4,1 s" (senza lo scarico se la voce non e' stata
-// scaricata, senza la strada se non si sa).
-static void riga_tempi(char *dst, size_t cap, bool con_scarico)
-{
-    const char *s = strada_giro();
-    int n = snprintf(dst, cap, "%s%sinvio %u,%u s, risposta dopo %u,%u s", s, *s ? ": " : "", DECIMI(ms_invio), DECIMI(ms_attesa));
-    if (con_scarico && n > 0 && (size_t)n < cap) snprintf(dst + n, cap - (size_t)n, ", scarico %u,%u s", DECIMI(ms_scarico));
-}
-
-// La riga dei tempi va in cima al pannello, sopra la risposta (26/11/2026: prima stava in fondo al testo e premere BOOT la
-// cancellava insieme alla risposta). Resta fino alla risposta del giro dopo: e' quella dell'ultima risposta.
-static void mostra_tempi(bool con_scarico)
-{
-    char riga[96];
-    riga_tempi(riga, sizeof riga, con_scarico);
-    bsp_display_lock(0);
-    lv_label_set_text(etichetta_tempi, riga);
-    lv_obj_remove_flag(etichetta_tempi, LV_OBJ_FLAG_HIDDEN);
-    bsp_display_unlock();
 }
 
 static bool continua_ascolto(void)
@@ -2520,7 +2481,6 @@ static const char *ascolta_risposta(const char *id)
             flusso_pcm = pcm;
             flusso_campioni = campioni;
             flusso_t0 = t_scarico;
-            secondi_voce = (unsigned)(campioni / VOCE_HZ);
             suona = xTaskCreate(suonatore, "suona", PILA_SUONATORE, NULL, 6, NULL) == pdPASS;
             if (!suona) ESP_LOGW(TAG, "voce: compito che suona non creato, suono dopo lo scarico");
         }
@@ -2543,7 +2503,6 @@ static const char *ascolta_risposta(const char *id)
     // Senza suonatore (risposta breve, compito non creato) o se non ha aperto l'altoparlante (con la connessione sicura
     // aperta la memoria interna e' meno): si suona qui, a scarico finito e ponte chiuso, come prima del 27/11/2026.
     if (!suonato && !esito && !ascolto_fermato && pcm) {
-        secondi_voce = (unsigned)(campioni / VOCE_HZ);
         const uint32_t t_ascolto = adesso_ms();
         ms_primo_suono = t_ascolto - t_scarico;
         suonato = voce_riproduci(pcm, campioni, NULL, NULL, continua_ascolto);
@@ -2563,17 +2522,10 @@ static void ascolta(bool a_richiesta)
     const size_t cap = RISPOSTA_VOCE_CAP + 64, base = schermo_base < cap ? schermo_base : strlen(schermo_voce);
     schermo_voce[base] = 0;
     ferma_ascolto = false;
-    snprintf(schermo_voce + base, cap - base, "\n\n(voce in arrivo...)");
-    mostra_voce(schermo_voce, false);
     const char *esito = ascolta_risposta(id_voce);
-    // 26/11/2026: anche l'esito buono lascia una riga. Prima, quando la voce era suonata davvero e non si sentiva niente, lo
-    // schermo era identico al caso in cui il PC non l'aveva mandata: non si capiva dove cercare.
+    // Sullo schermo solo un errore (13/12/2026: suonata, interrotta e tempi vanno al PC e nel registro, non qui).
     if (esito) snprintf(schermo_voce + base, cap - base, "\n\n(%.80s)", esito);
-    else if (ascolto_fermato) snprintf(schermo_voce + base, cap - base, "\n\n(voce interrotta)");
-    else snprintf(schermo_voce + base, cap - base, "\n\n(voce suonata, %u s)", secondi_voce);
     mostra_voce(schermo_voce, false);
-    // In cima al pannello i tempi del giro (26/11/2026): quanto e' durato l'invio, l'attesa della risposta e lo scaricamento della voce.
-    mostra_tempi(true);
     // E al PC: tempi del giro e, se la voce non e' andata, l'errore com'e' scritto qui sopra.
     if (esito) telemetria_errore("audio", esito);
     if (!a_richiesta) tempi_telemetria(esito ? TELEMETRIA_VOCE_ERRORE : ascolto_fermato ? TELEMETRIA_VOCE_INTERROTTA : TELEMETRIA_VOCE_SUONATA);
@@ -2683,12 +2635,9 @@ static bool chiedi_stato_voce(char *risposta)
     int n_file = cJSON_IsArray(f) ? cJSON_GetArraySize(f) : 0;
     char riga_file[64] = "";
     if (n_file > 0) snprintf(riga_file, sizeof riga_file, "\n\n%d file nello Scambio: aprili dal telefono", n_file);
-    // Info della risposta (02/12/2026 sera, come le Info del messaggio nell'app): chi ha risposto e a che velocita'.
-    cJSON *inf = cJSON_GetObjectItemCaseSensitive(r, "info");
-    const bool con_info = cJSON_IsString(inf) && inf->valuestring[0];
-    snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s%s%s%s%s%s%s",
+    snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s%s%s%s%s",
              cJSON_IsString(t) ? "Tu: " : "", cJSON_IsString(t) ? t->valuestring : "", cJSON_IsString(t) ? "\n\n" : "",
-             con_risposta ? ri->valuestring : nota, riga_file, con_info ? "\n\n" : "", con_info ? inf->valuestring : "");
+             con_risposta ? ri->valuestring : nota, riga_file);
     // 26/11/2026: con la risposta pronta, e se il PC la ha letta e Silenzioso e' spento, la si ascolta dall'altoparlante.
     // Quando non si ascolta, lo schermo dice perche' (prima non diceva niente, e "il PC non la manda" non si distingueva da
     // "l'altoparlante e' muto").
@@ -2701,10 +2650,6 @@ static bool chiedi_stato_voce(char *risposta)
     const int modo = modalita;
     const bool parla = con_voce && modo == MODALITA_VOLUME && !voce_silenziata;   // voce silenziata dal tasto (03/12/2026): non si legge da sola
     if (fine && voce_dal) ms_attesa = adesso_ms() - voce_dal;   // da quando l'invio e' finito a quando l'esito arriva
-    if (fine && con_risposta && !con_voce && !voce_silenziata) {
-        const size_t cap = RISPOSTA_VOCE_CAP + 64;
-        snprintf(schermo_voce + schermo_base, cap - schermo_base, "\n\n(senza voce: la voce non e' pronta sul PC)");
-    }
     if (fine) {
         ascoltabile = con_voce;
         bsp_display_lock(0);
@@ -2714,7 +2659,6 @@ static bool chiedi_stato_voce(char *risposta)
     mostra_voce(schermo_voce, fine);
     if (fine) {
         stato_voce("", false);   // la risposta e' arrivata: la fascia non ripete piu' "al lavoro..."
-        mostra_tempi(false);     // senza lo scarico: si aggiunge quando la voce e' scaricata (ascolta)
         if (!parla) tempi_telemetria(con_risposta ? TELEMETRIA_SENZA_VOCE : TELEMETRIA_SENZA_RISPOSTA);   // con la voce lo fa ascolta()
         if (modo != MODALITA_SILENZIOSO) { if (con_risposta) vibra_due(); else vibra(60); }
         punto_da_chiedere = true;   // la schermata dell'assistente cambia dopo ogni risposta
@@ -2955,9 +2899,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     cJSON_Delete(r);
     voce_dal = adesso_ms();
     errori_voce = 0;
-    char inviato[48];
-    snprintf(inviato, sizeof inviato, "Inviato in %u,%u s. Trascrivo...", DECIMI(ms_invio));
-    stato_voce(inviato, true);
+    stato_voce("Inviato, ci penso...", true);   // senza i secondi (13/12/2026): i tempi vanno al PC
     vibra(60);
     return true;
 }
