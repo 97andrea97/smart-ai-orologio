@@ -2779,6 +2779,7 @@ static bool risposta_incompleta(const char *risposta)
 // (voce_conferma, un pezzo IMA) e resta nella PSRAM fino al riavvio: dalla seconda volta suona subito, senza rete.
 #define CONFERME_MAX 8
 #define CONFERMA_MAX_CAMPIONI ((size_t)3 * VOCE_HZ)
+#define CONFERMA_ATTESA_MS 800   // dalla risposta del PC all'ultimo pezzo (circa 0,3 s dopo il rilascio): circa un secondo in tutto
 static int16_t *conferma_pcm[CONFERME_MAX];
 static size_t conferma_n[CONFERME_MAX];
 static volatile int conferma_da_dire = -1;   // la scrive registra_e_manda, la consuma `parla`
@@ -2829,10 +2830,16 @@ static bool continua_conferma(void) { return !ferma_ascolto && !leggi_boot(); }
 static void di_conferma(int i)
 {
     if (i < 0 || i >= CONFERME_MAX) return;
+    const TickType_t t0 = xTaskGetTickCount();
     if (!conferma_pcm[i]) {
         const bool ok = scarica_conferma(i);
         ponte_chiudi();   // la connessione sicura usa la RAM interna che serve all'altoparlante (come ascolta_risposta)
         if (!ok) return;
+    }
+    // Una pausa prima di parlare (13/12/2026): suonata appena il PC risponde arrivava troppo presto. BOOT o Chiudi la fermano.
+    while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(CONFERMA_ATTESA_MS)) {
+        if (!continua_conferma()) return;
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
     if (!voce_riproduci(conferma_pcm[i], conferma_n[i], NULL, NULL, continua_conferma))
         ESP_LOGW(TAG, "conferma a voce non suonata: %s", voce_errore());
