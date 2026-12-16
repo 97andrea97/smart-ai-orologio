@@ -34,9 +34,16 @@
 #define TENTATIVI_SCANSIONE 8
 #define PASSWORD_MIN        8       // WPA: da 8 a 64 caratteri
 #define PASSWORD_MAX        64
-#define COLORE_TASTO 0x1E4B5E
-#define COLORE_RIGA  0x1E2A33
-#define COLORE_TENUE 0x9AA5B1
+// Palette nero caldo e oro (16/12/2026, allineata allo stile dell'app 190).
+#define COLORE_SFONDO  0x0F0F0F
+#define COLORE_TASTO   0x1E1E1D
+#define COLORE_RIGA    0x161616
+#define COLORE_BORDO   0x33312B
+#define COLORE_TESTO   0xF3EEE3
+#define COLORE_TENUE   0xA9A395
+#define COLORE_ORO     0xE8C84A
+#define COLORE_VERDE   0x5BBF8E
+#define COLORE_PREMUTO 0x3A3526
 // Prima di provare una salvata si stacca il collegamento in corso e si aspetta che l'evento del distacco sia passato:
 // altrimenti il rifiuto della rete di prima verrebbe preso per quello della rete scelta. Assoluto: l'evento arriva in
 // pochi ms; cautela nostra.
@@ -207,10 +214,14 @@ static void tasto(const char *testo, azione_t az, lv_align_t dove, int x, int y,
     lv_obj_align(b, dove, x, y);
     lv_obj_set_style_radius(b, h / 2, 0);
     lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_add_event_cb(b, tocco, LV_EVENT_CLICKED, DATO(az, 0));
     lv_obj_t *s = lv_label_create(b);
     lv_label_set_text(s, testo);
     lv_obj_set_style_text_font(s, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_center(s);
 }
 
@@ -231,7 +242,7 @@ static lv_obj_t *nuovo_elenco(int y, int h)
     lv_obj_t *l = lv_list_create(fondo);
     lv_obj_set_size(l, 390, h);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
-    lv_obj_set_style_bg_color(l, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(l, lv_color_hex(COLORE_SFONDO), 0);
     lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(l, 0, 0);
     lv_obj_set_style_pad_row(l, 8, 0);
@@ -245,7 +256,9 @@ static void riga(const char *testo, azione_t az, int i)
     lv_obj_set_height(b, 64);
     lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_RIGA), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(b, lv_color_white(), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0x262522), 0);
+    lv_obj_set_style_text_color(b, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_set_style_radius(b, 12, 0);
     lv_obj_add_event_cb(b, tocco, LV_EVENT_CLICKED, DATO(az, i));
 }
@@ -308,7 +321,9 @@ static void riga_salvata(int i)
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_RIGA), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(b, lv_color_white(), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0x262522), 0);
+    lv_obj_set_style_text_color(b, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_set_style_radius(b, 12, 0);
     lv_obj_add_event_cb(b, tocco, LV_EVENT_CLICKED, DATO(AZ_SALVATA, i));
     lv_obj_t *nome = lv_label_create(b);
@@ -321,7 +336,7 @@ static void riga_salvata(int i)
     lv_obj_set_width(e, LV_PCT(100));
     lv_label_set_long_mode(e, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_font(e, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(e, lv_color_hex(d->vs[i].collegata ? 0x7AA9A1 : COLORE_TENUE), 0);
+    lv_obj_set_style_text_color(e, lv_color_hex(d->vs[i].collegata ? COLORE_VERDE : COLORE_TENUE), 0);
     lv_label_set_text(e, parole);
 }
 
@@ -407,7 +422,8 @@ static void vista_password(const char *avviso)
     lv_obj_set_style_text_font(campo, &lv_font_montserrat_24, 0);
     lv_obj_set_style_bg_color(campo, lv_color_hex(COLORE_RIGA), 0);
     lv_obj_set_style_bg_opa(campo, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(campo, lv_color_white(), 0);
+    lv_obj_set_style_border_color(campo, lv_color_hex(COLORE_ORO), 0);
+    lv_obj_set_style_text_color(campo, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_add_state(campo, LV_STATE_FOCUSED);   // si vede il cursore
     // La tastiera: dimensioni e stili a mano (la matrice di tasti di LVGL e' quella della tastiera di LVGL, ma senza i suoi
     // tasti da 30 px). Le pagine vengono da pagina(). Oggetti di LVGL nella PSRAM; nessuna memoria interna in piu'.
@@ -425,11 +441,11 @@ static void vista_password(const char *avviso)
     lv_obj_set_style_border_width(tastiera, 0, LV_PART_ITEMS);
     lv_obj_set_style_shadow_width(tastiera, 0, LV_PART_ITEMS);
     lv_obj_set_style_radius(tastiera, 12, LV_PART_ITEMS);
-    lv_obj_set_style_text_color(tastiera, lv_color_white(), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(tastiera, lv_color_hex(COLORE_TESTO), LV_PART_ITEMS);
     lv_obj_set_style_text_font(tastiera, &lv_font_montserrat_24, LV_PART_ITEMS);
     lv_obj_set_style_bg_color(tastiera, lv_color_hex(COLORE_TASTO), LV_PART_ITEMS | LV_STATE_CHECKED);   // tasti di servizio
-    lv_obj_set_style_text_color(tastiera, lv_color_white(), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(tastiera, lv_color_hex(0x3C7A94), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(tastiera, lv_color_hex(COLORE_ORO), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(tastiera, lv_color_hex(COLORE_PREMUTO), LV_PART_ITEMS | LV_STATE_PRESSED);
     pagina(PAGINA_MIN);
     lv_obj_add_event_cb(tastiera, tocco_tasto, LV_EVENT_VALUE_CHANGED, NULL);
 }
@@ -658,9 +674,9 @@ void wifi_schermo_apri(void)
     fondo = lv_obj_create(lv_screen_active());
     lv_obj_remove_style_all(fondo);
     lv_obj_set_size(fondo, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_bg_color(fondo, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(fondo, lv_color_hex(COLORE_SFONDO), 0);
     lv_obj_set_style_bg_opa(fondo, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(fondo, lv_color_white(), 0);
+    lv_obj_set_style_text_color(fondo, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_add_flag(fondo, LV_OBJ_FLAG_CLICKABLE);   // i tocchi non arrivano ai tasti sotto
     lv_obj_remove_flag(fondo, LV_OBJ_FLAG_SCROLLABLE);
     richiesta = AZ_NIENTE;

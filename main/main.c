@@ -67,6 +67,27 @@ static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL;
 // La fascia di stato: due righe del carattere da 18 px, e un testo piu' lungo si accorcia con "..." (il testo intero va al PC, telemetria.c).
 #define FASCIA_ALTEZZA 44
 #define FASCIA_MAX_CAR 72
+// Palette nero caldo e oro (16/12/2026, allineata allo stile dell'app 190).
+#define COLORE_SFONDO      0x0F0F0F   // nero caldo
+#define COLORE_CARTA       0x161616   // riquadri e voci
+#define COLORE_TASTO       0x1E1E1D   // tasti secondari
+#define COLORE_BORDO       0x33312B   // bordo sottile caldo
+#define COLORE_TESTO       0xF3EEE3   // avorio caldo
+#define COLORE_TENUE       0xA9A395   // testo secondario
+#define COLORE_VERSIONE    0x6E695E   // scritta versione in fondo
+#define COLORE_ORO         0xE8C84A   // accento oro
+#define COLORE_SU_ORO      0x141414   // testo scuro su oro o verde
+#define COLORE_VERDE       0x5BBF8E   // fatto e scelta consigliata
+#define COLORE_ROSSO       0xFF7A6E   // batteria bassa, cestino, live
+#define COLORE_ARANCIO     0xF2A65A   // domande e avviso limiti
+#define COLORE_PUNTO       0x2B2A26   // punti spenti della griglia gesto
+#define COLORE_ACCESO      COLORE_ORO // traccia e punti accesi della griglia gesto
+#define COLORE_STATO       COLORE_TENUE
+#define COLORE_BATT_BASSA  COLORE_ROSSO
+#define COLORE_VOCE        COLORE_CARTA
+#define COLORE_RIMANDO     COLORE_ORO
+#define COLORE_ARMATO      0x5C3D18   // sfondo caldo per Rispondi armato (diventa "Annulla")
+#define COLORE_LIVE        COLORE_ROSSO
 // Da bloccato il pannello della risposta si richiude da solo (aggiorna_bloccato). Un rifiuto dello sblocco non lo usa piu'
 // (29/11/2026): va nella fascia di stato, cosi' la griglia del gesto resta subito usabile (era pannello_fisso, tolto).
 // Modalita' del suono (29/11/2026, al posto di "Prova suono"; dal 29/11 sera nella schermata Impostazioni, non piu' in alto a
@@ -137,8 +158,6 @@ static volatile int64_t scade_s = 0;
 #define GESTO_PUNTO  40   // il diametro del punto disegnato
 #define GESTO_MIN    4
 #define GESTO_MAX    16
-#define COLORE_PUNTO  0x3A4048
-#define COLORE_ACCESO 0x7AA9A1
 static lv_obj_t *griglia = NULL, *punti[9], *traccia = NULL;
 static lv_point_precise_t tratti[GESTO_MAX];
 static char gesto[GESTO_MAX + 1];
@@ -166,8 +185,6 @@ static int ultimo_x = -1, ultimo_y = -1;   // posizione precedente del dito, per
 #define BATTERIA_SPEGNI_DOPO_MS    60000
 #define BATTERIA_SPEGNI_MV_MAX     3800
 #define BATTERIA_SPEGNI_AVVISO_MS  4000   // il tempo di leggere "mi spengo"
-#define COLORE_STATO       0x9AA5B1
-#define COLORE_BATT_BASSA  0xE06C5A
 static int batt_percento = -1;
 // Schermo: si spegne dopo SCHERMO_SPENTO_DOPO_MS senza tocchi (25/11/2026, batteria). Assoluta: e' il tempo di lettura
 // di una riga dello schermo; diventera' una preferenza impostabile dall'app. PWR a schermo acceso lo spegne subito.
@@ -558,23 +575,33 @@ static void tocco_velocita(lv_event_t *e)
     aggiorna_tasti_voce_bloccato();
 }
 
-static lv_obj_t *tasto_voce(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb, int q, lv_obj_t **scritta)
+static lv_obj_t *tasto_voce_w(lv_obj_t *genitore, const char *testo, int larghezza, bool primario, lv_event_cb_t cb, int q, lv_obj_t **scritta)
 {
     lv_obj_t *b = lv_button_create(genitore);
-    lv_obj_set_size(b, 118, 52);
+    lv_obj_set_size(b, larghezza, 52);
     lv_obj_set_style_radius(b, 26, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(primario ? COLORE_ORO : COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, primario ? 0 : 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)q);
     lv_obj_t *s = lv_label_create(b);
     lv_label_set_text(s, testo);
     lv_obj_set_style_text_font(s, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(primario ? COLORE_SU_ORO : COLORE_TESTO), 0);
     lv_obj_center(s);
     if (scritta) *scritta = s;
     return b;
 }
 
+static lv_obj_t *tasto_voce(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb, int q, lv_obj_t **scritta)
+{
+    return tasto_voce_w(genitore, testo, 118, false, cb, q, scritta);
+}
+
 // Una fila dei tre tasti in `genitore` (una colonna flex). Col blocco di LVGL preso.
+// Nella schermata principale (QUALE_PUNTO) il primo tasto e' Aggiornami (app 194 e 202), in oro pieno come nell'app.
 static void crea_tasti_voce(lv_obj_t *genitore, int q)
 {
     tasti_voce_t *t = &tasti_voce[q];
@@ -585,9 +612,15 @@ static void crea_tasti_voce(lv_obj_t *genitore, int q)
     lv_obj_set_flex_align(fila, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(fila, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(fila, LV_OBJ_FLAG_SCROLLABLE);
-    t->ripeti = tasto_voce(fila, "Ripeti", tocco_ripeti, q, NULL);
-    t->pausa = tasto_voce(fila, "Pausa", tocco_pausa, q, &t->pausa_testo);
-    tasto_voce(fila, VELOCITA_SCRITTA[velocita], tocco_velocita, q, &t->veloce_testo);
+    if (q == QUALE_PUNTO) {
+        t->ripeti = tasto_voce_w(fila, "Aggiornami", 142, true, tocco_ripeti, q, NULL);
+        t->pausa = tasto_voce_w(fila, "Pausa", 112, false, tocco_pausa, q, &t->pausa_testo);
+        tasto_voce_w(fila, VELOCITA_SCRITTA[velocita], 86, false, tocco_velocita, q, &t->veloce_testo);
+    } else {
+        t->ripeti = tasto_voce_w(fila, "Ripeti", 118, true, tocco_ripeti, q, NULL);
+        t->pausa = tasto_voce_w(fila, "Pausa", 118, false, tocco_pausa, q, &t->pausa_testo);
+        tasto_voce_w(fila, VELOCITA_SCRITTA[velocita], 100, false, tocco_velocita, q, &t->veloce_testo);
+    }
     abilita(t->ripeti, false);
     abilita(t->pausa, false);
 }
@@ -724,13 +757,17 @@ static void tocco_wifi_interruttore(lv_event_t *e)
 static lv_obj_t *bottone(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb)
 {
     lv_obj_t *b = lv_button_create(genitore);
-    lv_obj_set_size(b, 300, 80);
-    lv_obj_set_style_radius(b, 40, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_set_size(b, 300, 72);
+    lv_obj_set_style_radius(b, 36, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *s = lv_label_create(b);
     lv_label_set_text(s, testo);
     lv_obj_set_style_text_font(s, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_center(s);
     return b;
 }
@@ -762,11 +799,7 @@ static lv_obj_t *bottone(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb
 #define PUNTO_OGNI_MS  30000
 // Dopo quanto il punto sullo schermo acceso conta come visto (punto_visto): lo stesso tempo del telefono (4 s in primo piano).
 #define PUNTO_VISTO_MS 4000
-#define COLORE_VOCE  0x1E2A33
-#define COLORE_TENUE 0x9AA5B1
 #define PUNTO_U       104    // l'ultimo messaggio dell'utente: il PC lo taglia a 100 caratteri (VOCE_OROLOGIO_PUNTO_MAX_ULTIMO)
-#define COLORE_RIMANDO 0x7AA9A1   // "nasce da F3" e "azione A1" si toccano: lo stesso verde acqua del gesto
-#define COLORE_ARMATO  0x8A5A2E   // il tasto Rispondi di una voce a cui va il prossimo messaggio a voce (diventa "Annulla")
 // g: sigla (F1, L1, C1); c: codice (D1, A1); d: "nasce da" (azioni); a: codici delle azioni che nascono da un esito ("A1 A2");
 // q/nq: le scelte pronte di una domanda, r: indice della consigliata o -1; e: scadenza di un'azione (gg/mm/aaaa, 02/12/2026 sera).
 typedef struct { char id[33]; char c[8]; char g[8]; char d[8]; char a[24]; char e[12]; char b[PUNTO_B]; char p[PUNTO_P]; char q[PUNTO_Q_N][PUNTO_Q]; int8_t nq, r; } voce_punto_t;
@@ -780,6 +813,10 @@ typedef struct {
     double quando;
     bool audio, letto, rv, loc;
     uint8_t cl;
+    // lim (16/12/2026, app 201): limiti dell'abbonamento Claude (% rimanente 5h e 7g, azzeramento, eta' in minuti; -1 = assente).
+    int8_t lim_h, lim_s;
+    char lim_hr[8], lim_sr[8];
+    int16_t lim_eta;
     // mv, ef (08/12/2026): le etichette dei modelli di ogni motore (MOTORE_*) e degli effort di Claude, nell'ordine del PC.
     char mv[MOTORE_N][PUNTO_MV_N][PUNTO_MV_L];
     int8_t nmv[MOTORE_N];
@@ -791,8 +828,8 @@ typedef struct {
 } punto_t;
 static const char *const PUNTO_CHIAVI[PUNTO_SEZIONI] = { "fatto", "lavoro", "coda", "domande", "azioni" };
 static const char *const PUNTO_TITOLI[PUNTO_SEZIONI] = { "FATTO", "A LAVORO", "IN CODA", "DOMANDE", "AZIONI TUE" };
-// I colori delle sezioni nell'app (app\stile.css: .vs-fatto var(--verde), .vs-lavoro, .vs-coda, .vs-domande var(--non-verificato)).
-static const uint32_t PUNTO_COLORI[PUNTO_SEZIONI] = { 0x8FBF9A, 0x8FB4D9, 0xB9A6D6, 0xCDB07A, 0xE59A7A };   // .vs-tue per le azioni
+// I colori delle sezioni allineati alla palette dell'app 190 (verde, azzurro, lavanda, arancio, corallo).
+static const uint32_t PUNTO_COLORI[PUNTO_SEZIONI] = { COLORE_VERDE, 0x8FB4D9, 0xB9A6D6, COLORE_ARANCIO, 0xE59A7A };
 // `punto`: quello a schermo, si tocca col blocco di LVGL; `punto_nuovo`: quello appena letto dal dialogo. Si scambiano.
 static punto_t *punto = NULL, *punto_nuovo = NULL;
 static bool punto_mai = true;                         // nessun punto ancora disegnato
@@ -801,7 +838,9 @@ static lv_obj_t *p_voce[PUNTO_SEZIONI * PUNTO_VOCI];  // l'etichetta del contest
 static lv_obj_t *p_sc[PUNTO_SEZIONI * PUNTO_VOCI][PUNTO_Q_N];   // i tasti delle scelte di una domanda
 static lv_obj_t *p_fatto[PUNTO_SEZIONI * PUNTO_VOCI];           // il tasto Fatto di un'azione
 static lv_obj_t *p_riga[PUNTO_SEZIONI * PUNTO_VOCI];            // la riga di ogni voce (per arrivarci da "nasce da F3" e "azione A1")
+static lv_obj_t *p_fila[PUNTO_SEZIONI * PUNTO_VOCI];            // la fila di scelte/azioni sotto una domanda o azione
 static lv_obj_t *p_risp[PUNTO_SEZIONI * PUNTO_VOCI];            // il tasto Rispondi di ogni voce (in un esito si vede col contesto)
+static lv_obj_t *tasto_limiti = NULL, *tasto_limiti_testo = NULL;   // limiti Claude nelle Impostazioni (app 201)
 // Rispondi a voce (02/12/2026 sera, come Rispondi nell'app): il prossimo messaggio registrato con BOOT va alla conversazione della
 // voce toccata (id del messaggio e sigla). Si scrivono col blocco di LVGL; li legge e li svuota `parla` quando manda la voce.
 static char risp_id[33], risp_sigla[8];
@@ -871,17 +910,81 @@ static bool punto_forza = false;                      // solo il dialogo: il pro
 
 static void copia(char *dst, size_t cap, const cJSON *x) { snprintf(dst, cap, "%s", cJSON_IsString(x) ? x->valuestring : ""); }
 
-static lv_obj_t *tasto_piccolo(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb, int dato)
+static void scrivi_limiti_bloccato(void)
+{
+    if (!tasto_limiti || !tasto_limiti_testo) return;
+    const bool ha = punto && !punto_mai && (punto->lim_h >= 0 || punto->lim_s >= 0);
+    visibile(tasto_limiti, ha);
+    if (!ha) return;
+    char h[12] = "--", s[12] = "--";
+    if (punto->lim_h >= 0) snprintf(h, sizeof h, "%d%%", (int)punto->lim_h);
+    if (punto->lim_s >= 0) snprintf(s, sizeof s, "%d%%", (int)punto->lim_s);
+    lv_label_set_text_fmt(tasto_limiti_testo, "Limiti: 5h %s  7g %s", h, s);
+    const int min_v = (punto->lim_h >= 0 && (punto->lim_s < 0 || punto->lim_h < punto->lim_s)) ? punto->lim_h : punto->lim_s;
+    const uint32_t col = min_v <= 15 ? COLORE_ROSSO : min_v <= 30 ? COLORE_ARANCIO : COLORE_ORO;
+    lv_obj_set_style_text_color(tasto_limiti_testo, lv_color_hex(col), 0);
+}
+
+static void tocco_limiti(lv_event_t *e)
+{
+    (void)e;
+    vibra(30);
+    if (!punto || punto_mai || (punto->lim_h < 0 && punto->lim_s < 0)) return;
+    char msg[96] = "";
+    int k = 0;
+    if (punto->lim_h >= 0 && (size_t)k < sizeof msg) {
+        if (punto->lim_hr[0]) k += snprintf(msg + k, sizeof msg - (size_t)k, "5h %d%% (%s)", (int)punto->lim_h, punto->lim_hr);
+        else k += snprintf(msg + k, sizeof msg - (size_t)k, "5h %d%%", (int)punto->lim_h);
+    }
+    if (punto->lim_s >= 0 && (size_t)k < sizeof msg) {
+        if (punto->lim_sr[0]) k += snprintf(msg + k, sizeof msg - (size_t)k, "%s7g %d%% (%s)", k ? "  " : "", (int)punto->lim_s, punto->lim_sr);
+        else k += snprintf(msg + k, sizeof msg - (size_t)k, "%s7g %d%%", k ? "  " : "", (int)punto->lim_s);
+    }
+    if (punto->lim_eta >= 0 && (size_t)k < sizeof msg) {
+        if (punto->lim_eta < 60) snprintf(msg + k, sizeof msg - (size_t)k, "  %dm fa", (int)punto->lim_eta);
+        else snprintf(msg + k, sizeof msg - (size_t)k, "  %dh fa", (int)(punto->lim_eta / 60));
+    }
+    lv_label_set_text(etichetta_messaggio, msg);
+}
+
+static lv_obj_t *tasto_piccolo_stile(lv_obj_t *genitore, const char *testo, int larghezza, bool oro, lv_event_cb_t cb, int dato)
 {
     lv_obj_t *b = lv_button_create(genitore);
-    lv_obj_set_size(b, 96, 44);   // 44 px: un dito
+    lv_obj_set_size(b, larghezza, 44);   // 44 px: un dito
     lv_obj_set_style_radius(b, 22, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(oro ? COLORE_ORO : COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)dato);
     lv_obj_t *s = lv_label_create(b);
     lv_label_set_text(s, testo);
     lv_obj_set_style_text_font(s, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(oro ? COLORE_ORO : COLORE_TESTO), 0);
+    lv_obj_center(s);
+    return b;
+}
+
+static lv_obj_t *tasto_piccolo(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb, int dato)
+{
+    return tasto_piccolo_stile(genitore, testo, 96, false, cb, dato);
+}
+
+static lv_obj_t *tasto_cestino(lv_obj_t *genitore, lv_event_cb_t cb, int dato)
+{
+    lv_obj_t *b = lv_button_create(genitore);
+    lv_obj_set_size(b, 48, 44);
+    lv_obj_set_style_radius(b, 22, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0x4A2E2B), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)dato);
+    lv_obj_t *s = lv_label_create(b);
+    lv_label_set_text(s, LV_SYMBOL_TRASH);
+    lv_obj_set_style_text_font(s, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(COLORE_ROSSO), 0);
     lv_obj_center(s);
     return b;
 }
@@ -941,7 +1044,8 @@ static void aggiorna_rispondi_bloccato(void)
         if (!p_risp[k]) continue;
         const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
         const bool scelta = risp_id[0] && strcmp(risp_id, v->id) == 0 && strcmp(risp_sigla, sigla_voce(v)) == 0;
-        lv_obj_set_style_bg_color(p_risp[k], lv_color_hex(scelta ? COLORE_ARMATO : 0x1E4B5E), 0);
+        lv_obj_set_style_bg_color(p_risp[k], lv_color_hex(scelta ? COLORE_ARMATO : COLORE_TASTO), 0);
+        lv_obj_set_style_border_color(p_risp[k], lv_color_hex(scelta ? COLORE_ORO : COLORE_BORDO), 0);
         if (lv_obj_get_child(p_risp[k], 0)) lv_label_set_text(lv_obj_get_child(p_risp[k], 0), scelta ? "Annulla" : "Rispondi");
     }
 }
@@ -1044,7 +1148,7 @@ static void silenzio_icona_bloccato(void)
 {
     if (!icona_silenzio) return;
     lv_label_set_text(icona_silenzio, voce_silenziata ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
-    lv_obj_set_style_text_color(icona_silenzio, voce_silenziata ? lv_color_hex(COLORE_TENUE) : lv_color_white(), 0);
+    lv_obj_set_style_text_color(icona_silenzio, lv_color_hex(voce_silenziata ? COLORE_TENUE : COLORE_ORO), 0);
 }
 
 // Dal dialogo (blocco di LVGL non preso): nuovo stato e icona; `chiudi_attesa` chiude l'attesa del tocco.
@@ -1183,12 +1287,27 @@ static void tocco_fatta(lv_event_t *e)
     vibra(30);
 }
 
+// Cestino su una domanda (16/12/2026, app 118): non serve piu', esce senza svegliare la sessione. Blocco di LVGL gia' preso.
+static void tocco_superata(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!punto || k < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI) return;
+    const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+    if (!v->id[0]) return;
+    char json[96];
+    snprintf(json, sizeof json, "{\"t\":\"punto_superata\",\"id\":\"%.32s\"}", v->id);
+    if (!spedisci(json)) { vibra(250); return; }
+    if (p_riga[k]) visibile(p_riga[k], false);
+    if (p_fila[k]) visibile(p_fila[k], false);
+    vibra(30);
+}
+
 static void scelta_riaccendi(void);   // piu' sotto: dopo un rifiuto del PC la domanda torna rispondibile
 
-// Il punto a schermo ha la voce: Ripeti la legge (in ogni modalita'). Copia l'id per `parla`. Col blocco di LVGL preso.
+// Il punto a schermo si puo' ascoltare con Aggiornami: dal 16/12/2026 (app 202) il PC prepara l'audio al momento se manca.
 static bool punto_ha_voce(void)
 {
-    if (!punto || !punto->id[0] || !punto->audio) return false;
+    if (!punto || !punto->id[0]) return false;
     snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
     return true;
 }
@@ -1203,7 +1322,7 @@ static lv_obj_t *scritta_punto(lv_obj_t *genitore, const lv_font_t *f, uint32_t 
     return l;
 }
 
-// Un tasto di scelta pronta (02/12/2026): alto 48 px, largo quanto il testo, la consigliata col fondo verde e un asterisco.
+// Un tasto di scelta pronta (02/12/2026): alto 48 px, largo quanto il testo, la consigliata col fondo verde e testo scuro.
 static lv_obj_t *tasto_scelta(lv_obj_t *genitore, const char *testo, bool consigliata, int dato)
 {
     lv_obj_t *b = lv_button_create(genitore);
@@ -1211,19 +1330,23 @@ static lv_obj_t *tasto_scelta(lv_obj_t *genitore, const char *testo, bool consig
     lv_obj_set_style_radius(b, 24, 0);
     lv_obj_set_style_pad_left(b, 18, 0);
     lv_obj_set_style_pad_right(b, 18, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(consigliata ? 0x2E6B4F : 0x1E4B5E), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(consigliata ? COLORE_VERDE : COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, consigliata ? 0 : 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
     lv_obj_add_event_cb(b, tocco_scelta, LV_EVENT_CLICKED, (void *)(intptr_t)dato);
     lv_obj_t *s = lv_label_create(b);
     lv_label_set_text_fmt(s, "%s%s", testo, consigliata ? " *" : "");
     lv_obj_set_style_text_font(s, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(consigliata ? COLORE_SU_ORO : COLORE_TESTO), 0);
     lv_obj_center(s);
     return b;
 }
 
 // Una voce: riga toccabile alta almeno 44 px, sigla o codice e parole chiave, contesto nascosto sotto; in FATTO con un id il suo
-// "Letto" a destra, in AZIONI TUE il suo "Fatto"; le righe tenui dicono "nasce da F3" (azione) e "azione A1" (esito); sotto una
-// domanda le sue scelte pronte. Col blocco di LVGL preso.
+// "Letto" a destra, in AZIONI TUE il suo "Fatto"; le righe oro dicono "nasce da F3" (azione) e "azione A1" (esito); sotto una
+// domanda le sue scelte pronte, Rispondi e il cestino. Col blocco di LVGL preso.
 static void riga_punto(int s, int i)
 {
     const voce_punto_t *v = &punto->v[s][i];
@@ -1235,6 +1358,8 @@ static void riga_punto(int s, int i)
     lv_obj_set_style_min_height(r, 44, 0);
     lv_obj_set_style_bg_color(r, lv_color_hex(COLORE_VOCE), 0);
     lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_style_border_color(r, lv_color_hex(0x262522), 0);
     lv_obj_set_style_radius(r, 12, 0);
     lv_obj_set_style_pad_all(r, 8, 0);
     lv_obj_set_style_pad_column(r, 8, 0);
@@ -1252,16 +1377,36 @@ static void riga_punto(int s, int i)
     lv_obj_set_style_pad_row(col, 4, 0);
     lv_obj_remove_flag(col, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *b = scritta_punto(col, &lv_font_montserrat_18, 0xFFFFFF);
+    lv_obj_t *b = scritta_punto(col, &lv_font_montserrat_18, COLORE_TESTO);
     const char *sigla = sigla_voce(v);
     if (sigla[0]) lv_label_set_text_fmt(b, "%s  %s", sigla, v->b);
     else lv_label_set_text(b, v->b[0] ? v->b : "-");
-    // "nasce da F3" e "azione A1" si toccano (02/12/2026 sera): portano alla voce nominata.
-    if (v->d[0]) {
-        lv_obj_t *l = scritta_punto(col, &lv_font_montserrat_16, COLORE_RIMANDO);
+    // "nasce da F3" e la scadenza su una riga sola (app 200); "azione A1" si tocca e porta all'azione.
+    if (v->d[0] && v->e[0]) {
+        lv_obj_t *info = lv_obj_create(col);
+        lv_obj_remove_style_all(info);
+        lv_obj_set_size(info, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(info, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_style_pad_column(info, 10, 0);
+        lv_obj_remove_flag(info, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *l = lv_label_create(info);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(COLORE_RIMANDO), 0);
         lv_label_set_text_fmt(l, "nasce da %s", v->d);
         lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(l, tocco_rimando, LV_EVENT_CLICKED, (void *)(intptr_t)(k * 2));
+        lv_obj_t *sc = lv_label_create(info);
+        lv_obj_set_style_text_font(sc, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(sc, lv_color_hex(COLORE_TENUE), 0);
+        lv_label_set_text_fmt(sc, "entro il %s", v->e);
+    } else {
+        if (v->d[0]) {
+            lv_obj_t *l = scritta_punto(col, &lv_font_montserrat_16, COLORE_RIMANDO);
+            lv_label_set_text_fmt(l, "nasce da %s", v->d);
+            lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(l, tocco_rimando, LV_EVENT_CLICKED, (void *)(intptr_t)(k * 2));
+        }
+        if (v->e[0]) lv_label_set_text_fmt(scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE), "entro il %s", v->e);
     }
     if (v->a[0]) {
         lv_obj_t *l = scritta_punto(col, &lv_font_montserrat_16, COLORE_RIMANDO);
@@ -1269,8 +1414,6 @@ static void riga_punto(int s, int i)
         lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(l, tocco_rimando, LV_EVENT_CLICKED, (void *)(intptr_t)(k * 2 + 1));
     }
-    // La scadenza di un'azione, sempre in vista come sul telefono.
-    if (v->e[0]) lv_label_set_text_fmt(scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE), "entro il %s", v->e);
     if (v->p[0]) {
         lv_obj_t *c = scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE);
         lv_label_set_text(c, v->p);
@@ -1282,15 +1425,16 @@ static void riga_punto(int s, int i)
         p_risp[k] = tasto_piccolo(col, "Rispondi", tocco_rispondi, k);
         lv_obj_add_flag(p_risp[k], LV_OBJ_FLAG_HIDDEN);
     }
-    if (s == SEZ_FATTO && v->id[0]) tasto_piccolo(r, "Letto", tocco_letto_voce, k);
-    if (s == SEZ_AZIONI && v->id[0] && v->c[0]) p_fatto[k] = tasto_piccolo(r, "Fatto", tocco_fatta, k);
-    // Sotto una domanda le scelte pronte (una fila che va a capo, la consigliata col fondo verde) e Rispondi, che vale per una
-    // domanda aperta come "Altro..." nell'app; sotto un'azione il suo Rispondi.
-    const bool risp_domanda = s == SEZ_DOMANDE && v->id[0] && punto->rv;
+    if (s == SEZ_FATTO && v->id[0]) tasto_piccolo_stile(r, "Letto", 78, true, tocco_letto_voce, k);
+    if (s == SEZ_AZIONI && v->id[0] && v->c[0]) p_fatto[k] = tasto_piccolo_stile(r, "Fatto", 78, true, tocco_fatta, k);
+    // Sotto una domanda le scelte pronte, Rispondi e il cestino (app 118); sotto un'azione il suo Rispondi.
+    const bool domanda_id = s == SEZ_DOMANDE && v->id[0];
+    const bool risp_domanda = domanda_id && punto->rv;
     const bool risp_azione = s == SEZ_AZIONI && v->id[0] && v->c[0] && punto->rv;
-    if ((s == SEZ_DOMANDE && v->id[0] && v->nq > 0) || risp_domanda || risp_azione) {
+    if (domanda_id || risp_azione) {
         const bool inviata = scelta_inviata[0] && strcmp(scelta_inviata, v->id) == 0;
         lv_obj_t *fila = lv_obj_create(sezioni);
+        p_fila[k] = fila;
         lv_obj_remove_style_all(fila);
         lv_obj_set_size(fila, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(fila, LV_FLEX_FLOW_ROW_WRAP);
@@ -1304,6 +1448,7 @@ static void riga_punto(int s, int i)
             if (inviata) abilita(p_sc[k][j], false);
         }
         if (risp_domanda || risp_azione) p_risp[k] = tasto_piccolo(fila, "Rispondi", tocco_rispondi, k);
+        if (domanda_id) tasto_cestino(fila, tocco_superata, k);
     }
 }
 
@@ -1319,10 +1464,12 @@ static void disegna_punto_bloccato(void)
     memset(p_sc, 0, sizeof p_sc);
     memset(p_fatto, 0, sizeof p_fatto);
     memset(p_riga, 0, sizeof p_riga);
+    memset(p_fila, 0, sizeof p_fila);
     memset(p_risp, 0, sizeof p_risp);
-    abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->audio && punto->id[0]);
+    abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->id[0] != 0);
     if (tasto_motore) visibile(tasto_motore, punto->loc || punto->cl);   // nelle Impostazioni (03/12/2026)
     scrivi_motore_bloccato();
+    scrivi_limiti_bloccato();
     if (punto->u[0]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "Tu: %s", punto->u);
     int mostrate = 0;
     for (int s = 0; s < PUNTO_SEZIONI; s++) {
@@ -1330,7 +1477,7 @@ static void disegna_punto_bloccato(void)
         mostrate++;
         lv_obj_t *t = scritta_punto(sezioni, &lv_font_montserrat_18, PUNTO_COLORI[s]);
         lv_label_set_text_fmt(t, "%s  %d", PUNTO_TITOLI[s], punto->n[s]);
-        if (s == SEZ_FATTO && punto->nv[0] > 0 && punto->id[0]) tasto_piccolo(sezioni, "Letto", tocco_letto_tutto, 0);
+        if (s == SEZ_FATTO && punto->nv[0] > 0 && punto->id[0]) tasto_piccolo_stile(sezioni, "Letto", 82, true, tocco_letto_tutto, 0);
         for (int i = 0; i < punto->nv[s]; i++) riga_punto(s, i);
         if (punto->n[s] > punto->nv[s]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "+%d", punto->n[s] - punto->nv[s]);
     }
@@ -1391,6 +1538,9 @@ static void punto_ricevi(const cJSON *r)
     if (!punto || !punto_nuovo) return;
     punto_t *q = punto_nuovo;
     memset(q, 0, sizeof *q);
+    q->lim_h = -1;
+    q->lim_s = -1;
+    q->lim_eta = -1;
     copia(q->id, sizeof q->id, cJSON_GetObjectItemCaseSensitive(r, "id"));
     const cJSON *quando = cJSON_GetObjectItemCaseSensitive(r, "quando");
     q->quando = cJSON_IsNumber(quando) ? quando->valuedouble : 0;
@@ -1398,6 +1548,17 @@ static void punto_ricevi(const cJSON *r)
     q->letto = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "letto"));
     q->rv = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "rv"));
     q->loc = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "loc"));
+    const cJSON *lim = cJSON_GetObjectItemCaseSensitive(r, "lim");
+    if (cJSON_IsObject(lim)) {
+        const cJSON *lx = cJSON_GetObjectItemCaseSensitive(lim, "h");
+        if (cJSON_IsNumber(lx) && lx->valueint >= 0 && lx->valueint <= 100) q->lim_h = (int8_t)lx->valueint;
+        lx = cJSON_GetObjectItemCaseSensitive(lim, "s");
+        if (cJSON_IsNumber(lx) && lx->valueint >= 0 && lx->valueint <= 100) q->lim_s = (int8_t)lx->valueint;
+        copia(q->lim_hr, sizeof q->lim_hr, cJSON_GetObjectItemCaseSensitive(lim, "hr"));
+        copia(q->lim_sr, sizeof q->lim_sr, cJSON_GetObjectItemCaseSensitive(lim, "sr"));
+        lx = cJSON_GetObjectItemCaseSensitive(lim, "a");
+        if (cJSON_IsNumber(lx) && lx->valueint >= 0) q->lim_eta = (int16_t)(lx->valueint > 30000 ? 30000 : lx->valueint);
+    }
     const cJSON *nuvola = NULL;   // cl (03/12/2026): i nomi che non conosce non contano
     cJSON_ArrayForEach(nuvola, cJSON_GetObjectItemCaseSensitive(r, "cl")) {
         if (!cJSON_IsString(nuvola)) continue;
@@ -1539,7 +1700,6 @@ static void punto_visto_controlla(uint32_t t)
 // Una richiesta di diventare approvatore vive sul PC VITA_RICHIESTA_SERRATURA_MS (10 minuti) e ne resta una sola in attesa:
 // rimandarla piu' spesso farebbe solo suonare il telefono di nuovo. Lo stesso numero, non scalato.
 #define APPROVATORE_OGNI_MS (10 * 60 * 1000)
-#define COLORE_LIVE 0xE06C5A
 typedef struct { char id[33]; char t[84]; char d[204]; char v[48]; bool live; } richiesta_app_t;
 static richiesta_app_t *rich = NULL;          // PSRAM, RICHIESTE_MAX; si tocca col blocco di LVGL
 static int n_rich = 0, n_rich_tot = 0;
@@ -1618,17 +1778,18 @@ static void disegna_richieste_bloccato(void)
         lv_obj_t *c = lv_obj_create(box_rich);
         lv_obj_remove_style_all(c);
         lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_color(c, lv_color_hex(q->live ? 0x3A1E1E : COLORE_VOCE), 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(q->live ? 0x2B1515 : COLORE_VOCE), 0);
         lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(c, 12, 0);
         lv_obj_set_style_pad_all(c, 10, 0);
         lv_obj_set_style_pad_row(c, 6, 0);
-        if (q->live) { lv_obj_set_style_border_color(c, lv_color_hex(COLORE_LIVE), 0); lv_obj_set_style_border_width(c, 2, 0); }
+        lv_obj_set_style_border_color(c, lv_color_hex(q->live ? COLORE_LIVE : COLORE_ORO), 0);
+        lv_obj_set_style_border_width(c, q->live ? 2 : 1, 0);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
         lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
         if (q->live) lv_label_set_text(scritta_punto(c, &lv_font_montserrat_18, COLORE_LIVE), "PUBBLICAZIONE LIVE");
-        lv_label_set_text(scritta_punto(c, &lv_font_montserrat_18, 0xFFFFFF), q->t[0] ? q->t : "Richiesta di approvazione");
+        lv_label_set_text(scritta_punto(c, &lv_font_montserrat_18, COLORE_TESTO), q->t[0] ? q->t : "Richiesta di approvazione");
         if (q->d[0]) lv_label_set_text(scritta_punto(c, &lv_font_montserrat_16, COLORE_TENUE), q->d);
         if (q->v[0]) lv_label_set_text_fmt(scritta_punto(c, &lv_font_montserrat_16, COLORE_TENUE), "Chiave: %s", q->v);
         lv_obj_t *fila = lv_obj_create(c);
@@ -1638,7 +1799,7 @@ static void disegna_richieste_bloccato(void)
         lv_obj_set_flex_align(fila, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_remove_flag(fila, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(fila, LV_OBJ_FLAG_SCROLLABLE);
-        si_tasto[k] = tasto_voce(fila, "Si'", tocco_si, k, &si_testo[k]);
+        si_tasto[k] = tasto_voce_w(fila, "Si'", 118, true, tocco_si, k, &si_testo[k]);
         no_tasto[k] = tasto_voce(fila, "No", tocco_no, k, NULL);
     }
     if (n_rich_tot > n_rich) lv_label_set_text_fmt(scritta_punto(box_rich, &lv_font_montserrat_16, COLORE_TENUE), "+%d sul telefono", n_rich_tot - n_rich);
@@ -1833,11 +1994,15 @@ static lv_obj_t *tasto_impostazione(lv_obj_t *genitore, const char *testo, lv_ev
     lv_obj_t *b = lv_button_create(genitore);
     lv_obj_set_size(b, 370, IMP_TASTO_ALTEZZA);
     lv_obj_set_style_radius(b, IMP_TASTO_ALTEZZA / 2, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, testo);
     lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_center(l);
     if (scritta) *scritta = l;
     return b;
@@ -1855,7 +2020,14 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     lv_obj_set_style_pad_bottom(impostazioni, 16, 0);
     lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(impostazioni, LV_DIR_VER);
-    tasto_impostazione(impostazioni, "Indietro", tocco_impostazioni_indietro, NULL);
+    lv_obj_t *indietro = tasto_impostazione(impostazioni, "Indietro", tocco_impostazioni_indietro, NULL);
+    lv_obj_set_style_border_color(indietro, lv_color_hex(COLORE_ORO), 0);
+    if (lv_obj_get_child(indietro, 0)) lv_obj_set_style_text_color(lv_obj_get_child(indietro, 0), lv_color_hex(COLORE_ORO), 0);
+    // Limiti di Claude (16/12/2026, app 201): quanto rimane di 5 ore e settimana; un tocco mostra azzeramento ed eta' nella fascia.
+    tasto_limiti = tasto_impostazione(impostazioni, "Limiti: --", tocco_limiti, &tasto_limiti_testo);
+    lv_obj_set_style_text_font(tasto_limiti_testo, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_bg_color(tasto_limiti, lv_color_hex(COLORE_CARTA), 0);
+    lv_obj_add_flag(tasto_limiti, LV_OBJ_FLAG_HIDDEN);
     char testo[40];
     // Risponde (03/12/2026; prima era un tasto grande sotto il messaggio): secondo, nascosto finche' il PC non offre un motore
     // oltre a Claude (disegna_punto_bloccato). Con lui Aggiorna diventa il sesto e si raggiunge scorrendo.
@@ -1916,8 +2088,8 @@ static void disegna_assistente(lv_obj_t *schermo)
 static void disegna(void)
 {
     lv_obj_t *schermo = lv_screen_active();
-    lv_obj_set_style_bg_color(schermo, lv_color_black(), 0);
-    lv_obj_set_style_text_color(schermo, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(schermo, lv_color_hex(COLORE_SFONDO), 0);
+    lv_obj_set_style_text_color(schermo, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_remove_flag(schermo, LV_OBJ_FLAG_SCROLLABLE);
 
     etichetta_stato = lv_label_create(schermo);
@@ -1927,6 +2099,7 @@ static void disegna(void)
 
     etichetta_ora = lv_label_create(schermo);
     lv_obj_set_style_text_font(etichetta_ora, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_color(etichetta_ora, lv_color_hex(COLORE_TESTO), 0);
     lv_label_set_text(etichetta_ora, "--:--");
     lv_obj_align(etichetta_ora, LV_ALIGN_TOP_MID, 0, 32);
 
@@ -1936,11 +2109,15 @@ static void disegna(void)
     lv_obj_set_size(tasto_ingranaggio, 56, 46);
     lv_obj_align(tasto_ingranaggio, LV_ALIGN_TOP_LEFT, 10, 38);
     lv_obj_set_style_radius(tasto_ingranaggio, 23, 0);
-    lv_obj_set_style_bg_color(tasto_ingranaggio, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_set_style_bg_color(tasto_ingranaggio, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(tasto_ingranaggio, 1, 0);
+    lv_obj_set_style_border_color(tasto_ingranaggio, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(tasto_ingranaggio, 0, 0);
     lv_obj_add_event_cb(tasto_ingranaggio, tocco_impostazioni, LV_EVENT_CLICKED, NULL);
     lv_obj_t *ingranaggio = lv_label_create(tasto_ingranaggio);
     lv_label_set_text(ingranaggio, LV_SYMBOL_SETTINGS);
     lv_obj_set_style_text_font(ingranaggio, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(ingranaggio, lv_color_hex(COLORE_TESTO), 0);
     lv_obj_center(ingranaggio);
     lv_obj_add_flag(tasto_ingranaggio, LV_OBJ_FLAG_HIDDEN);
 
@@ -1951,7 +2128,10 @@ static void disegna(void)
     lv_obj_set_size(tasto_silenzio, 50, 46);
     lv_obj_align(tasto_silenzio, LV_ALIGN_TOP_LEFT, 72, 38);
     lv_obj_set_style_radius(tasto_silenzio, 23, 0);
-    lv_obj_set_style_bg_color(tasto_silenzio, lv_color_hex(0x1E4B5E), 0);
+    lv_obj_set_style_bg_color(tasto_silenzio, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(tasto_silenzio, 1, 0);
+    lv_obj_set_style_border_color(tasto_silenzio, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(tasto_silenzio, 0, 0);
     lv_obj_add_event_cb(tasto_silenzio, tocco_silenzio, LV_EVENT_CLICKED, NULL);
     icona_silenzio = lv_label_create(tasto_silenzio);
     lv_obj_set_style_text_font(icona_silenzio, &lv_font_montserrat_24, 0);
@@ -1965,6 +2145,7 @@ static void disegna(void)
     lv_label_set_long_mode(etichetta_messaggio, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(etichetta_messaggio, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(etichetta_messaggio, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(etichetta_messaggio, lv_color_hex(COLORE_TESTO), 0);
     lv_label_set_text(etichetta_messaggio, TESTO_BLOCCATO);
     lv_obj_align(etichetta_messaggio, LV_ALIGN_TOP_MID, 0, 96);
 
@@ -2006,7 +2187,7 @@ static void disegna(void)
     // Versione in piccolo in fondo: dopo un aggiornamento via wifi si vede subito se e' arrivato.
     lv_obj_t *versione = lv_label_create(schermo);
     lv_obj_set_style_text_font(versione, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(versione, lv_color_hex(0x5C6670), 0);
+    lv_obj_set_style_text_color(versione, lv_color_hex(COLORE_VERSIONE), 0);
     lv_label_set_text_fmt(versione, "v %s", esp_app_get_description()->version);
     lv_obj_align(versione, LV_ALIGN_BOTTOM_MID, 0, -2);
 
@@ -2016,7 +2197,7 @@ static void disegna(void)
     lv_obj_remove_style_all(pannello_voce);
     lv_obj_set_size(pannello_voce, 390, 330);
     lv_obj_align(pannello_voce, LV_ALIGN_BOTTOM_MID, 0, -24);
-    lv_obj_set_style_bg_color(pannello_voce, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(pannello_voce, lv_color_hex(COLORE_SFONDO), 0);
     lv_obj_set_style_bg_opa(pannello_voce, LV_OPA_COVER, 0);
     lv_obj_set_flex_flow(pannello_voce, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(pannello_voce, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -2028,6 +2209,7 @@ static void disegna(void)
     lv_obj_set_width(testo_voce, 370);
     lv_label_set_long_mode(testo_voce, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(testo_voce, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(testo_voce, lv_color_hex(COLORE_TESTO), 0);
     lv_label_set_text(testo_voce, "");
     // Ripeti, Pausa, Velocizza (29/11/2026, al posto di Ascolta): sempre visibili; Ripeti acceso se la risposta ha la voce.
     crea_tasti_voce(pannello_voce, QUALE_RISPOSTA);
@@ -2141,15 +2323,15 @@ static void gestisci_risposta(const char *inviato, const char *testo)
         return;
     }
     const bool di_punto = strstr(inviato, "\"punto\"") || strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_visto\"")
-                          || strstr(inviato, "\"punto_scelta\"") || strstr(inviato, "\"punto_fatta\"");
+                          || strstr(inviato, "\"punto_scelta\"") || strstr(inviato, "\"punto_fatta\"") || strstr(inviato, "\"punto_superata\"");
     if (di_punto) {
         if (!ok && strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); }
         else if (strstr(inviato, "\"punto\"")) { if (ok) punto_ricevi(r); }
-        else if (strstr(inviato, "\"punto_letto\"")) {
+        else if (strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_superata\"")) {
             // La voce si e' nascosta al tocco: il punto che arriva si ridisegna in ogni caso (tolta davvero, o di nuovo in vista se no).
             punto_forza = true;
             spedisci("{\"t\":\"punto\"}");
-            if (!ok) { snprintf(riga, sizeof riga, "Letto: il PC dice %.60s", motivo); errore_msg("punto", riga); vibra(250); }
+            if (!ok && strcmp(motivo, "sparito") != 0) { snprintf(riga, sizeof riga, "Voce: il PC dice %.60s", motivo); errore_msg("punto", riga); vibra(250); }
         }
         // Una scelta pronta o un Fatto (02/12/2026): se il PC li ha presi si richiede il messaggio (la domanda o l'azione escono); se
         // la voce non c'e' piu' ("sparito": risolta altrove) si richiede e basta; altrimenti i tasti tornano accesi e lo dice.
