@@ -14,6 +14,10 @@
 bool telefono_avvia(void (*avviso)(const char *testo));
 // true se il telefono e' collegato, abbinato, cifrato e in ascolto: le buste possono passare di li'.
 bool telefono_pronto(void);
+// Bluetooth a riposo (19/12/2026, batteria): con true smette di annunciarsi e chiude il collegamento col telefono, con false si
+// riannuncia (il telefono abbinato si ricollega da solo). La pila resta avviata. Da un compito solo (main.c, ritocco), anche
+// prima di telefono_avvia (vale dal suo avvio). false se non si puo' adesso (uno scambio col telefono in corso): si richiama dopo.
+bool telefono_riposo(bool si);
 // Stato in poche parole per lo schermo ("collegato", "in attesa del telefono", "spento: memoria"...).
 const char *telefono_stato(void);
 // Se il telefono e' collegato ma non pronto, cosa manca in parole; NULL altrimenti.

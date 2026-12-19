@@ -74,6 +74,10 @@ static struct {
 
 static void avvia_annuncio(void);
 
+// Bluetooth a riposo (19/12/2026, batteria): niente annuncio e nessun collegamento, ma la pila resta avviata (riavviarla chiede
+// memoria interna che spesso non c'e', vedi telefono_avvia). `sincro`: la pila e' pronta a ricevere comandi (sincronizzato).
+static volatile bool a_riposo = false, sincro = false;
+
 bool telefono_pronto(void) { return avviato && conn != BLE_HS_CONN_HANDLE_NONE && sicuro && iscritto; }
 const char *telefono_stato(void) { return stato; }
 // Cosa manca quando il telefono e' collegato ma non pronto: senza, l'errore diceva "non collegato" anche col telefono li'.
@@ -297,7 +301,7 @@ static int evento(struct ble_gap_event *ev, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         conn = BLE_HS_CONN_HANDLE_NONE;
         sicuro = iscritto = false;
-        stato = "in attesa del telefono";
+        stato = a_riposo ? "a riposo" : "in attesa del telefono";
         ESP_LOGI(TAG, "telefono scollegato (%d)", ev->disconnect.reason);
         xEventGroupSetBits(eventi, BIT_PERSO);
         avvia_annuncio();
@@ -332,7 +336,7 @@ static int evento(struct ble_gap_event *ev, void *arg)
 // Annuncio lento (ogni 0,5-0,7 s) per consumare poco: il telefono lo cerca in sottofondo e si ricollega da solo.
 static void avvia_annuncio(void)
 {
-    if (conn != BLE_HS_CONN_HANDLE_NONE) return;
+    if (a_riposo || conn != BLE_HS_CONN_HANDLE_NONE) return;
     struct ble_hs_adv_fields f;
     memset(&f, 0, sizeof f);
     f.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -364,8 +368,35 @@ static void sincronizzato(void)
 {
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &indirizzo_tipo);
-    stato = "in attesa del telefono";
+    stato = a_riposo ? "a riposo" : "in attesa del telefono";
+    sincro = true;
     avvia_annuncio();
+}
+
+bool telefono_riposo(bool si)
+{
+    if (!avviato || !sincro) { a_riposo = si; return true; }   // la pila non c'e' ancora: vale dal suo avvio (sincronizzato)
+    if (!si) {
+        if (!a_riposo) return true;
+        a_riposo = false;
+        if (conn == BLE_HS_CONN_HANDLE_NONE) stato = "in attesa del telefono";
+        avvia_annuncio();
+        ESP_LOGI(TAG, "Bluetooth sveglio");
+        return true;
+    }
+    if (a_riposo) return true;
+    // Mai a meta' di uno scambio: si riprova alla chiamata dopo (main.c, ogni 2 s).
+    xSemaphoreTake(blocco, portMAX_DELAY);
+    const bool occupato = arrivo.buf != NULL || arrivo.attivo;   // buf: telefono_manda sta aspettando
+    xSemaphoreGive(blocco);
+    if (occupato) return false;
+    a_riposo = true;   // prima dello stop: lo scollegamento e la fine dell'annuncio non lo fanno ripartire (avvia_annuncio)
+    ble_gap_adv_stop();
+    const uint16_t c = conn;
+    if (c != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
+    stato = "a riposo";
+    ESP_LOGI(TAG, "Bluetooth a riposo");
+    return true;
 }
 
 static void azzerato(int motivo) { ESP_LOGW(TAG, "Bluetooth azzerato: %d", motivo); }
