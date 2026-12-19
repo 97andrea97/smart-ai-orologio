@@ -222,6 +222,15 @@ static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTI
 // telemetria (telemetria.c) aspetta che finisca, cosi' non apre connessioni mentre servono memoria e tempo ai microfoni e
 // all'altoparlante. Lo scrive solo il compito della voce (parla).
 static volatile bool voce_occupata = false;
+// Attesa della risposta senza radio (19/12/2026, batteria): vero mentre `parla` segue un messaggio gia' inviato e non fa altro
+// (non registra, non manda, non chiede lo stato in quel momento). A schermo spento allora la wifi si spegne fra una richiesta di
+// stato e l'altra e il processore resta a 80 MHz (ritocco, veglia). Lo scrive solo `parla`.
+static volatile bool voce_in_attesa = false;
+// Controllo periodico (19/12/2026): fino a questo istante le richieste di fondo (punto, richieste, approvatore, visto) possono
+// riaccendere la wifi; fuori da qui partono solo se la wifi e' gia' collegata o il telefono e' pronto (dialogo). Lo scrive ritocco.
+static volatile uint32_t controllo_fino_ms = 0;
+// Quando lo schermo si e' spento l'ultima volta (ms dall'avvio): il Bluetooth va a riposo poco dopo (ritocco).
+static volatile uint32_t spento_dal_ms = 0;
 // Vero mentre `parla` usa l'altoparlante (risposta letta): microfoni e altoparlante sono lo stesso codec, e
 // `orecchio` aspetta che si chiuda prima di registrare (28/11/2026).
 static volatile bool audio_in_uso = false;
@@ -345,6 +354,7 @@ static void spegni_bloccato(void)
     lv_display_enable_invalidation(NULL, false);
     if (bsp_display_sleep(true) != ESP_OK) ESP_LOGW(TAG, "pannello: riposo non riuscito");
     acceso_ms += adesso_ms() - acceso_dal;
+    spento_dal_ms = adesso_ms();
     schermo_spento = true;
 }
 
@@ -902,7 +912,6 @@ static void scrivi_motore_bloccato(void)
 }
 static char scelta_inviata[33];                       // la domanda a cui si e' appena risposto: finche' c'e' nel messaggio i suoi tasti restano spenti (col blocco di LVGL)
 static uint32_t punto_chiesto_ms = 0;                 // solo `ritocco`
-static uint32_t richieste_chieste_ms = 0;             // solo `ritocco`: l'ultima volta che ha chiesto le richieste (schermo acceso o spento)
 static uint32_t punto_mostrato_ms = 0;                // solo `ritocco`: da quando il punto e' in vista (0 = non ancora)
 static volatile bool punto_visto_mandato = false;
 static char punto_annunciato[33];                     // solo il dialogo: l'ultimo id letto da solo o segnalato con la vibrazione
@@ -1650,6 +1659,8 @@ static void punto_ricevi(const cJSON *r)
     const bool pannello_aperto = !lv_obj_has_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
     bsp_display_unlock();
     if (!punto->id[0] || !punto->audio || punto->letto || strcmp(punto->id, punto_annunciato) == 0) return;
+    // A schermo spento (il controllo periodico, 19/12/2026) non si legge ne' vibra: si annuncia al primo punto a schermo acceso.
+    if (schermo_spento) return;
     snprintf(punto_annunciato, sizeof punto_annunciato, "%s", punto->id);
     if (pannello_aperto) return;
     if (modalita == MODALITA_VOLUME && !voce_silenziata) {
@@ -2382,6 +2393,8 @@ static const char *origine_di(const char *json)
 #define TELEMETRIA_RIPROVA_MS     30000    // dopo un insuccesso, poi si raddoppia fino a...
 #define TELEMETRIA_RIPROVA_MAX_MS 120000   // ...due minuti: abbastanza raro per la batteria, abbastanza presto quando il PC torna
 
+static bool in_controllo(void) { return (int32_t)(controllo_fino_ms - adesso_ms()) > 0; }
+
 static void dialogo(void *arg)
 {
     (void)arg;
@@ -2396,7 +2409,8 @@ static void dialogo(void *arg)
             // Niente in coda: e' il momento della telemetria, se la voce non sta lavorando e la wifi c'e'. In Risparmio (29/11/2026)
             // a schermo spento non parte da sola, nemmeno a ritentare: gli eventi aspettano nella coda (poche voci) lo schermo
             // acceso, che c'e' quasi sempre nei 30 s dopo un giro di voce o un errore, cioe' quando nascono.
-            if (!voce_occupata && (!schermo_spento || consumo == CONSUMO_IN_ASCOLTO) && in_linea_rete()
+            // Dal 19/12/2026 anche durante il controllo periodico, che ha gia' la wifi accesa (in_controllo).
+            if (!voce_occupata && (!schermo_spento || consumo == CONSUMO_IN_ASCOLTO || in_controllo()) && in_linea_rete()
                 && memoria_abbinato() && telemetria_da_mandare() && (int32_t)(adesso_ms() - telemetria_dopo) >= 0) {
                 if (telemetria_manda()) { telemetria_attesa = TELEMETRIA_RIPROVA_MS; telemetria_dopo = adesso_ms() + TELEMETRIA_PAUSA_MS; }
                 else { telemetria_dopo = adesso_ms() + telemetria_attesa; telemetria_attesa = telemetria_attesa >= TELEMETRIA_RIPROVA_MAX_MS / 2 ? TELEMETRIA_RIPROVA_MAX_MS : telemetria_attesa * 2; }
@@ -2412,6 +2426,14 @@ static void dialogo(void *arg)
         // vibrano: ogni 30 s, senza rete, sarebbero un errore che nessuno ha chiesto.
         const bool di_fondo = strstr(r.json, "\"punto\"") || strstr(r.json, "\"punto_visto\"") || strstr(r.json, "\"richieste\"")
                               || strstr(r.json, "\"approvatore\"");
+        // Batteria (19/12/2026): una richiesta di fondo non riaccende mai la wifi da sola, salvo nel controllo periodico (ritocco).
+        // Senza wifi collegata ne' telefono si lascia cadere in silenzio: punto, richieste e approvatore tornano al giro dopo; il
+        // "visto" si rimanda (punto_visto_controlla lo rimette in coda finche' non parte).
+        if (di_fondo && !telefono_pronto() && rete_fase() != RETE_COLLEGATA && !in_controllo()) {
+            if (strstr(r.json, "\"punto_visto\"")) punto_visto_mandato = false;
+            memset(&r, 0, sizeof r);
+            continue;
+        }
         if (rete_fase() == RETE_IN_COLLEGAMENTO && !di_fondo) messaggio("Wifi in collegamento");
         ponte_esito_t e = ponte_scambia(json, risposta, PUNTO_CAP);
         if (e == PONTE_OK) {
@@ -2440,6 +2462,9 @@ static void dialogo(void *arg)
 // se il numero arrivasse strano. Assoluti: tempi di chi guarda il polso.
 #define RIPROVA_MIN_MS 1000
 #define RIPROVA_MAX_MS 30000
+// Attesa della risposta a schermo spento senza telefono (19/12/2026, parla): prima domanda dopo 20 s, poi il doppio fino a 5 minuti.
+#define ATTESA_SPENTO_PRIMA_MS 20000
+#define ATTESA_SPENTO_MAX_MS   300000
 // Oltre questo tempo l'orologio smette di chiedere (la risposta resta nell'app). Assoluto: il lavoro piu' lungo che il
 // PC concede (TEMPO_MASSIMO_LAVORO_MS, 30 min) piu' un margine. Cautela nostra per la batteria.
 #define ATTESA_VOCE_MAX_MS (35 * 60 * 1000)
@@ -3172,8 +3197,8 @@ static void parla(void *arg)
     char *risposta = (char *)heap_caps_malloc(RISPOSTA_VOCE_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     schermo_voce = (char *)heap_caps_malloc(RISPOSTA_VOCE_CAP + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!risposta || !schermo_voce) { ESP_LOGE(TAG, "voce: memoria"); errore_msg("voce", "Voce non disponibile: PSRAM piena"); vTaskDelete(NULL); return; }
-    bool segui = false;
-    uint32_t prossima = 0;
+    bool segui = false, spento_prima = false;
+    uint32_t prossima = 0, passo = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
         // La registrazione da mandare: la piu' vecchia fra i posti pieni (la registra `orecchio`, che parte da solo).
@@ -3182,6 +3207,7 @@ static void parla(void *arg)
             if (posti[i].pieno && (!g || (int32_t)(posti[i].inizio - g->inizio) < 0)) g = &posti[i];
         }
         voce_occupata = g || segui || audio_in_uso;   // la telemetria aspetta (durante registra_e_manda resta vero)
+        voce_in_attesa = segui && !g && !audio_in_uso;
         // Bip di prova del tasto Volume (02/12/2026): qui, nel compito che usa l'altoparlante, quindi mai mentre una lettura suona;
         // mai mentre si registra o c'e' un messaggio da mandare (posti pieni) o BOOT e' giu'. audio_in_uso si alza PRIMA di
         // ricontrollare i posti: `orecchio`, che lo guarda prima di aprire i microfoni, aspetta la fine del bip (circa 300 ms).
@@ -3246,9 +3272,27 @@ static void parla(void *arg)
         }
         if (!g) {
             // Intanto, se c'e' un messaggio in corso, ne chiede lo stato quando e' il momento.
+            // Attesa senza radio (19/12/2026, batteria): a schermo spento e senza telefono la wifi si spegne fra una domanda e
+            // l'altra (ritocco) e le domande si diradano: 20 s, 40, 80, 160, poi ogni 5 minuti. Lo schermo che si accende ne fa
+            // partire una subito. La risposta pronta si annuncia come prima (chiedi_stato_voce).
+            const bool spento = schermo_spento;
+            if (segui && spento_prima && !spento) prossima = adesso_ms();
+            spento_prima = spento;
+            voce_in_attesa = segui;
             if (segui && (int32_t)(adesso_ms() - prossima) >= 0) {
+                voce_in_attesa = false;   // la domanda vuole la wifi (e la risposta puo' suonare)
                 segui = chiedi_stato_voce(risposta);
-                prossima = adesso_ms() + riprova_voce;
+                voce_in_attesa = segui;
+                if (schermo_spento && spento && !telefono_pronto()) {
+                    passo = passo ? (passo >= ATTESA_SPENTO_MAX_MS / 2 ? ATTESA_SPENTO_MAX_MS : passo * 2) : ATTESA_SPENTO_PRIMA_MS;
+                    prossima = adesso_ms() + (passo > riprova_voce ? passo : riprova_voce);
+                    // L'ultima domanda poco prima di arrendersi (ATTESA_VOCE_MAX_MS), non dopo: un lavoro lungo non si perde.
+                    const uint32_t limite = voce_dal + ATTESA_VOCE_MAX_MS - 10000;
+                    if ((int32_t)(prossima - limite) > 0 && (int32_t)(limite - adesso_ms()) > 0) prossima = limite;
+                } else {
+                    passo = 0;
+                    prossima = adesso_ms() + riprova_voce;
+                }
                 if (!segui) { ponte_chiudi(); rete_veloce(false); }   // niente piu' da chiedere: connessione chiusa, wifi in risparmio
             }
             ponte_pulisci();   // e se e' rimasta aperta da troppo (un altro compito l'ha usata), si chiude qui
@@ -3259,6 +3303,7 @@ static void parla(void *arg)
         segui = registra_e_manda(g, risposta);
         if (!segui) rete_veloce(false);
         prossima = adesso_ms() + riprova_voce;
+        passo = 0;
         memset(risposta, 0, RISPOSTA_VOCE_CAP);
     }
 }
@@ -3348,10 +3393,11 @@ static void veglia(void *arg)
         }
         const bool acceso = !schermo_spento;
         bsp_display_unlock();
-        // Schermo acceso: la wifi si riaccende subito (02/12/2026), senza aspettare il giro di ritocco. Se e' gia' accesa non
-        // fa niente. Il processore va veloce con lo schermo acceso e mentre la voce o un aggiornamento lavorano.
-        if (acceso && !telefono_pronto()) rete_sveglia();   // col telefono i messaggi passano di li' (07/12/2026)
-        processore_veloce(acceso || voce_occupata || audio_in_uso || scarico_in_corso || a >= 0);
+        // Il processore va veloce con lo schermo acceso e mentre la voce o un aggiornamento lavorano; non mentre si aspetta
+        // soltanto la risposta di un messaggio (voce_in_attesa, 19/12/2026: 80 MHz bastano per una domanda ogni tanto).
+        // Dal 19/12/2026 lo schermo che si accende non riaccende piu' la wifi (prima dal 02/12/2026): la svegliano solo un
+        // messaggio, un tocco che chiede qualcosa al PC (ponte_manda), la schermata Wifi, un aggiornamento e il controllo periodico.
+        processore_veloce(acceso || (voce_occupata && !voce_in_attesa) || audio_in_uso || scarico_in_corso || a >= 0);
     }
 }
 
@@ -3393,6 +3439,14 @@ static void cura_batteria(int p, bool c)
 static bool telefono_tentato;
 #define TELEFONO_TENTATIVI 10
 static int telefono_tentativi, telefono_prossimo;
+// Controllo periodico e Bluetooth a riposo (19/12/2026, ritocco). Solo `ritocco`.
+#define CONTROLLO_OGNI_MS            (60u * 60u * 1000u)   // Risparmio: un'ora (In ascolto: RICHIESTE_SPENTO_OGNI_MS, 15 minuti)
+#define CONTROLLO_ATTESA_TELEFONO_MS 20000   // quanto aspettare che il telefono si ricolleghi prima di accendere la wifi
+#define CONTROLLO_MASSIMO_MS         90000   // senza rete ne' telefono il controllo si arrende (la wifi aspetta fino a un minuto)
+#define CONTROLLO_DURATA_MS          20000   // dopo la domanda: le risposte, il "visto" e la telemetria possono ancora partire
+#define TELEFONO_RIPOSO_DOPO_MS      30000   // dopo lo spegnimento dello schermo il Bluetooth resta acceso ancora 30 s
+static uint32_t controllo_ms, controllo_dal;   // l'ultimo controllo fatto; quello in corso (0 = nessuno)
+static bool controllo_mai = true, telefono_visto;
 
 static void memoria_fase(const char *fase)
 {
@@ -3453,14 +3507,37 @@ static void ritocco(void *arg)
         if (in_linea && !schermo_spento && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
             punto_da_chiedere = false;
             punto_chiesto_ms = t;
-            richieste_chieste_ms = t;
             spedisci("{\"t\":\"punto\"}");
             spedisci("{\"t\":\"richieste\"}");   // le approvazioni, allo stesso ritmo (29/11/2026)
-        } else if (in_linea && schermo_spento && consumo == CONSUMO_IN_ASCOLTO && t - richieste_chieste_ms >= RICHIESTE_SPENTO_OGNI_MS) {
-            // In ascolto (29/11/2026): a schermo spento solo le richieste di approvazione, senza il punto. Una richiesta nuova
-            // vibra e accende lo schermo (richieste_ricevi). Ogni 15 minuti (RICHIESTE_SPENTO_OGNI_MS), con 2 s di giro in piu'.
-            richieste_chieste_ms = t;
-            spedisci("{\"t\":\"richieste\"}");
+        }
+        // Controllo periodico (19/12/2026, batteria): la wifi non resta piu' accesa ad aspettare. Ogni CONTROLLO_OGNI_MS (Risparmio,
+        // un'ora) o RICHIESTE_SPENTO_OGNI_MS (In ascolto, 15 minuti; prima le sole richieste a schermo spento, con la wifi sempre
+        // accesa), e una volta dopo l'avvio, chiede punto e richieste: dal telefono se si ricollega entro
+        // CONTROLLO_ATTESA_TELEFONO_MS (solo se in questo avvio si e' gia' visto), se no accende la wifi, che poi si rispegne
+        // (decisione in fondo al giro). Una richiesta nuova vibra e accende lo schermo come prima (richieste_ricevi).
+        if (telefono_pronto()) telefono_visto = true;
+        const uint32_t ogni = consumo == CONSUMO_IN_ASCOLTO ? RICHIESTE_SPENTO_OGNI_MS : CONTROLLO_OGNI_MS;
+        if (!controllo_dal && giro >= 3 && sbloccato && memoria_abbinato() && !voce_occupata
+            && (controllo_mai || t - controllo_ms >= ogni)) {
+            controllo_dal = t | 1;
+            controllo_mai = false;
+        }
+        bool controllo_wifi = in_controllo();
+        if (controllo_dal) {
+            const uint32_t da = t - controllo_dal;
+            const bool aspetta_telefono = telefono_visto && !telefono_pronto() && da < CONTROLLO_ATTESA_TELEFONO_MS;
+            if (!aspetta_telefono) controllo_wifi = true;
+            if (in_linea_rete() && !voce_occupata) {
+                controllo_fino_ms = t + CONTROLLO_DURATA_MS;
+                controllo_ms = t;
+                controllo_dal = 0;
+                punto_chiesto_ms = t;
+                spedisci("{\"t\":\"punto\"}");
+                spedisci("{\"t\":\"richieste\"}");
+            } else if (da >= CONTROLLO_MASSIMO_MS || !sbloccato) {
+                controllo_ms = t;   // niente rete ne' telefono: si riprova al prossimo intervallo
+                controllo_dal = 0;
+            }
         }
         punto_visto_controlla(t);
         // Bluetooth col telefono (07/12/2026) dopo l'avvio: app_main ha gia' restituito la sua pila, e un programma nuovo e' gia'
@@ -3477,20 +3554,28 @@ static void ritocco(void *arg)
             else telefono_prossimo = giro + 30;
         }
         if (giro % 15 == 0) memoria_pile();
-        // Wifi spenta a schermo spento (02/12/2026, Risparmio): l'orologio si comporta quasi da spento finche' PWR riaccende lo
-        // schermo o BOOT registra (veglia e orecchio la riaccendono). Resta accesa finche' c'e' lavoro: la voce che aspetta la
-        // risposta, un aggiornamento, messaggi in coda, la schermata Wifi, un programma nuovo non ancora confermato dal PC.
-        // rete_dormi aspetta anche 15 s dall'ultimo scambio. In ascolto la tiene accesa, come prima.
+        // Bluetooth solo quando serve (19/12/2026, batteria): annuncio e collegamento col telefono a schermo acceso, durante un
+        // messaggio, nel controllo periodico e per TELEFONO_RIPOSO_DOPO_MS dopo lo spegnimento dello schermo; poi a riposo. La
+        // pila resta avviata (riavviarla chiede memoria interna che puo' mancare, 13/12/2026). Se uno scambio col telefono e'
+        // in corso telefono_riposo rifiuta e si riprova al giro dopo.
+        const bool bt_serve = !schermo_spento || voce_occupata || controllo_dal || in_controllo()
+                              || t - spento_dal_ms < TELEFONO_RIPOSO_DOPO_MS;
+        telefono_riposo(!bt_serve);
         rete_cura();
-        // Col telefono collegato (07/12/2026) i messaggi passano di li': wifi spenta anche a schermo acceso, salvo aggiornamenti
-        // e schermata Wifi. Se il telefono non risponde, ponte_manda la riaccende da solo.
-        // Wifi spenta dalle Impostazioni (08/12/2026): sempre a riposo, salvo aggiornamento, schermata Wifi e programma in prova.
-        if ((telefono_pronto() || !rete_attiva()) && !scarico_in_corso && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
+        // Wifi a riposo (19/12/2026, batteria; misurato il 19/12: accesa il 94% del tempo). Spenta salvo: un aggiornamento, la
+        // schermata Wifi, un programma nuovo non ancora confermato, un messaggio vocale (registrazione, invio, ascolto; mentre se
+        // ne aspetta soltanto la risposta a schermo spento no: la riaccende ogni domanda, parla), messaggi in coda, uno scambio
+        // appena finito (rete_dormi aspetta 3 s e rifiuta durante uno scambio) e il controllo periodico. Lo schermo acceso da
+        // solo non la tiene piu' accesa (prima dal 02/12/2026; In ascolto la teneva sempre accesa): un tocco che chiede qualcosa
+        // al PC la riaccende (ponte_manda). Col telefono collegato (07/12/2026) i messaggi passano di li'. Wifi spenta dalle
+        // Impostazioni (08/12/2026): sempre a riposo, salvo aggiornamento, schermata Wifi e programma in prova.
+        const bool tenere = scarico_in_corso || wifi_schermo_aperto() || aggiorna_in_prova();
+        const bool voce_vuole_wifi = voce_occupata && !(voce_in_attesa && schermo_spento);
+        if (!tenere && (telefono_pronto() || !rete_attiva())) {
             rete_dormi();
-        } else if (consumo == CONSUMO_RISPARMIO && schermo_spento && !voce_occupata && !audio_in_uso && !scarico_in_corso && ascolto_s < 0
-            && uxQueueMessagesWaiting(richieste) == 0 && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
+        } else if (!tenere && !voce_vuole_wifi && !controllo_wifi && ascolto_s < 0 && uxQueueMessagesWaiting(richieste) == 0) {
             rete_dormi();
-        } else if (!schermo_spento || voce_occupata || consumo == CONSUMO_IN_ASCOLTO) {
+        } else if (tenere || voce_vuole_wifi || controllo_wifi) {
             rete_sveglia();
         }
         vTaskDelay(pdMS_TO_TICKS(2000));
