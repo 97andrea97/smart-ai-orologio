@@ -2282,6 +2282,8 @@ static void aggiorna_da(cJSON *r, bool ok, const char *motivo)
     if (!ok) {
         if (strcmp(motivo, "gia_aggiornato") == 0) messaggio("Nessun aggiornamento: e' gia' l'ultima versione");
         else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); }
+        // 20/12/2026: il firmware nuovo non e' ancora pronto su GitHub, detto in parole.
+        else if (strcmp(motivo, "non_ancora_compilato") == 0) messaggio("Il firmware nuovo e' ancora in compilazione: riprova fra qualche minuto");
         else { snprintf(riga, sizeof riga, "Aggiornamento: il PC dice %s", motivo); errore_msg("aggiorna", riga); }
         vibra(60);
         return;
@@ -2462,6 +2464,21 @@ static void dialogo(void *arg)
             memset(&r, 0, sizeof r);
             continue;
         }
+        // Aggiorna con la wifi spenta dalle Impostazioni e senza telefono (20/12/2026): la richiesta non partirebbe. Solo per
+        // questo tocco la wifi si accende (rete_forza, un si' e un no: non conta) fino a 45 s, e si rilascia a ogni uscita;
+        // se si scarica, aggiorna_da la tiene ancora e la rilascia lei. Il rilascio qui dopo e' innocuo anche in quel caso.
+        bool forzata_qui = false;
+        if (strstr(r.json, "\"aggiorna\"") && !telefono_pronto() && !rete_attiva()) {
+            messaggio("Accendo la wifi per l'aggiornamento...");
+            forzata_qui = true;
+            if (!rete_forza(true) || !rete_attendi(45000)) {
+                rete_forza(false);
+                errore_msg("aggiorna", "Wifi non collegata: aggiornamento non partito"); vibra(250);
+                memset(&r, 0, sizeof r);
+                memset(con, 0, sizeof con);
+                continue;
+            }
+        }
         if (rete_fase() == RETE_IN_COLLEGAMENTO && !di_fondo) messaggio("Wifi in collegamento");
         ponte_esito_t e = ponte_scambia(json, risposta, PUNTO_CAP);
         if (e == PONTE_OK) {
@@ -2473,6 +2490,7 @@ static void dialogo(void *arg)
             if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
             else if (strstr(r.json, "\"punto\"")) punto_non_arrivato(ponte_esito_testo(e));
         }
+        if (forzata_qui) rete_forza(false);   // errore, rifiuto, gia' aggiornato, risposta illeggibile: la wifi torna spenta
         memset(&r, 0, sizeof r);
         memset(con, 0, sizeof con);
         memset(risposta, 0, PUNTO_CAP);

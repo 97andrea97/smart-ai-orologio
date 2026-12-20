@@ -1,5 +1,7 @@
 # Orologio, stato
 
+20/12/2026: Aggiorna con la wifi spenta e senza telefono accende la wifi solo per quel tocco (fino a 45 s, rilasciata a ogni uscita; se non si collega lo dice); "non_ancora_compilato" detto in parole. Non provato sul vero.
+
 20/12/2026 (commit 96123e9, fcb778c, 9cf4989, f4bd359, 3fc3107): sonno leggero automatico a schermo spento
 - Misurato prima: 64% a 39% in 3635 s a riposo (circa 25% l'ora) con schermo acceso 69 s, wifi 33 s, processore veloce 65 s, Bluetooth 70 s: il consumo di base veniva dal processore che non dormiva mai.
 - Fatto: sonno leggero automatico di ESP-IDF (tickless, sdkconfig.defaults). Blocco "sveglio" (main.c, veglia) che lo vieta con schermo acceso, voce o registrazione, aggiornamento, wifi accesa, Bluetooth collegato o in annuncio (telefono_attivo), firmware in prova; col cavo USB collegato non dorme (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION). Cristallo principale acceso nel sonno per il Bluetooth (senza, il Bluetooth vieta il sonno per sempre).
