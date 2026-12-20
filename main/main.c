@@ -2665,13 +2665,30 @@ static const char *ascolta_risposta(const char *id)
         if (chiedi_ima) snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u,\"cod\":\"ima\"%s%s}", id, (unsigned)i, v_campo, v_valore);
         else snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u%s%s}", id, (unsigned)i, v_campo, v_valore);
         // Un pezzo perso si chiede ancora una volta, poi si rinuncia (il testo e' gia' a schermo).
+        // 20/12/2026 (Andrea: "se ci sono problemi deve dirlo esplicitamente, altrimenti non capisco se debba aspettare"):
+        // dopo il primo tentativo fallito la fascia dice perche' e che si riprova, invece di restare su "Leggo...".
         ponte_esito_t e = PONTE_ERRORE;
-        for (int t = 0; t < 2 && e != PONTE_OK; t++) e = ponte_scambia(json, buf, RISPOSTA_AUDIO_CAP);
+        for (int t = 0; t < 2 && e != PONTE_OK; t++) {
+            if (t > 0) {
+                char riga[FASCIA_MAX_CAR + 1];
+                snprintf(riga, sizeof riga, "%.50s. Riprovo...", ponte_esito_testo(e));
+                stato_voce(riga, false);
+            }
+            e = ponte_scambia(json, buf, RISPOSTA_AUDIO_CAP);
+        }
         if (e != PONTE_OK) { esito = ponte_esito_testo(e); break; }
         cJSON *r = cJSON_Parse(buf);
         cJSON *p = r ? cJSON_GetObjectItemCaseSensitive(r, "pcm") : NULL;
         if (!r || !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ok")) || !cJSON_IsString(p)) {
-            esito = "voce non disponibile";
+            // Il motivo del PC in parole (20/12/2026): prima ogni rifiuto era "voce non disponibile".
+            static char rifiuto[64];
+            cJSON *mo = r ? cJSON_GetObjectItemCaseSensitive(r, "motivo") : NULL;
+            const char *motivo = cJSON_IsString(mo) ? mo->valuestring : "";
+            if (strcmp(motivo, "silenzioso") == 0) esito = "Silenzioso acceso: spegnilo per sentire la voce";
+            else if (strcmp(motivo, "senza_audio") == 0) esito = "Il PC non ha la voce pronta: riprova fra poco";
+            else if (strcmp(motivo, "bloccato") == 0) esito = "Orologio bloccato: sbloccalo per sentire la voce";
+            else if (!r) esito = "Risposta del PC illeggibile: riprova";
+            else { snprintf(rifiuto, sizeof rifiuto, "Il PC non da' la voce (%.30s)", motivo[0] ? motivo : "senza motivo"); esito = rifiuto; }
             cJSON_Delete(r);
             break;
         }
