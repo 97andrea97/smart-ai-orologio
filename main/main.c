@@ -45,6 +45,7 @@
 #include "telefono.h"
 #include "esp_system.h"
 #include "esp_pm.h"
+#include "esp_sleep.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "mbedtls/base64.h"
@@ -196,6 +197,9 @@ static int batt_percento = -1;
 // porta l'orologio non sa che deve guardare).
 #define SCHERMO_SPENTO_DOPO_MS 60000   // 60 s, scelta del 03/12/2026 (erano 30 s dal 25/11/2026; 15 s era troppo poco)
 #define VEGLIA_PASSO_MS        200
+// A schermo spento (20/12/2026, batteria): meno letture I2C e meno risvegli. PWR non si perde: il chip della batteria tiene
+// la pressione finche' non la si legge (batteria_tasto_pwr).
+#define VEGLIA_SPENTO_MS       400
 #define TASTO_BOOT             GPIO_NUM_0
 static volatile bool schermo_spento = false;
 static lv_obj_t *velo = NULL;   // copre tutto a schermo spento e assorbe i tocchi: non riaccende (29/11/2026), cosi' non arrivano ai tasti sotto
@@ -2457,6 +2461,7 @@ static void dialogo(void *arg)
 // di fila (REQUIRED_STABLE_SAMPLES). Qui ogni PASSO_TASTO_MS, e durante la registrazione a ogni lettura dei microfoni
 // (circa 11 ms). Un tasto fisico invece di uno sullo schermo: si trova al tatto e funziona anche a schermo spento.
 #define PASSO_TASTO_MS 10
+#define PASSO_QUIETO_MS 200   // `parla` a schermo spento e senza lavoro (20/12/2026, batteria)
 #define TASTO_STABILE  3
 // Fra due richieste di stato aspetta quanto dice il PC (riprova_ms, regola in pc/regole.mjs); questi limiti valgono solo
 // se il numero arrivasse strano. Assoluti: tempi di chi guarda il polso.
@@ -2911,11 +2916,47 @@ typedef struct {
 } registrazione_t;
 static registrazione_t posti[POSTI_REGISTRAZIONE];
 
+// BOOT a schermo spento (20/12/2026, batteria): niente lettura ogni 10 ms, che sveglierebbe il chip di continuo. `orecchio`
+// aspetta l'interruzione di BOOT giu' (livello basso, sveglia anche dal sonno leggero come nell'esempio light_sleep di ESP-IDF),
+// poi legge col filtro di sempre. L'interruzione si spegne da sola alla prima chiamata: a livello, ritornerebbe finche' BOOT e' giu'.
+// Ogni ATTESA_BOOT_MS rilegge comunque: un'interruzione persa ritarda la pressione, non la perde.
+#define ATTESA_BOOT_MS 1000
+static TaskHandle_t compito_orecchio = NULL;
+static bool boot_con_interruzione = false;
+
+static void boot_giu(void *arg)
+{
+    (void)arg;
+    gpio_intr_disable(TASTO_BOOT);
+    BaseType_t svegliato = pdFALSE;
+    if (compito_orecchio) vTaskNotifyGiveFromISR(compito_orecchio, &svegliato);
+    portYIELD_FROM_ISR(svegliato);
+}
+
+static void boot_interruzione_avvia(void)
+{
+    esp_err_t e = gpio_install_isr_service(0);
+    if (e == ESP_ERR_INVALID_STATE) e = ESP_OK;   // gia' installato (per esempio dal touch)
+    if (e == ESP_OK) e = gpio_wakeup_enable(TASTO_BOOT, GPIO_INTR_LOW_LEVEL);   // imposta anche il tipo d'interruzione
+    if (e == ESP_OK) e = esp_sleep_enable_gpio_wakeup();
+    if (e == ESP_OK) e = gpio_isr_handler_add(TASTO_BOOT, boot_giu, NULL);
+    gpio_intr_disable(TASTO_BOOT);   // la accende `orecchio` solo quando aspetta
+    boot_con_interruzione = e == ESP_OK;
+    if (e != ESP_OK) ESP_LOGW(TAG, "BOOT senza interruzione, letto ogni %d ms: %s", PASSO_TASTO_MS, esp_err_to_name(e));
+}
+
 static void orecchio(void *arg)
 {
     (void)arg;
     bool prima = false;
     for (;;) {
+        // Ad attendere solo con BOOT su e il filtro a riposo: dopo l'interruzione le 3 letture si fanno ogni 10 ms.
+        if (boot_con_interruzione && schermo_spento && !prima && filtro_orecchio.giu == 0) {
+            ulTaskNotifyTake(pdTRUE, 0);   // una notifica vecchia non conta
+            gpio_intr_enable(TASTO_BOOT);
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ATTESA_BOOT_MS));
+            gpio_intr_disable(TASTO_BOOT);
+        }
         vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
         const bool ora = filtra_boot(&filtro_orecchio);
         const bool premuto = ora && !prima;
@@ -3200,7 +3241,10 @@ static void parla(void *arg)
     bool segui = false, spento_prima = false;
     uint32_t prossima = 0, passo = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
+        // A schermo spento e senza voce da mandare o suonare (al piu' una risposta da aspettare) basta guardare ogni
+        // PASSO_QUIETO_MS (20/12/2026, batteria): ogni 10 ms il chip non dormirebbe mai. Un messaggio nuovo accende lo schermo.
+        const bool quieto = schermo_spento && (!voce_occupata || voce_in_attesa);
+        vTaskDelay(pdMS_TO_TICKS(quieto ? PASSO_QUIETO_MS : PASSO_TASTO_MS));
         // La registrazione da mandare: la piu' vecchia fra i posti pieni (la registra `orecchio`, che parte da solo).
         registrazione_t *g = NULL;
         for (int i = 0; i < POSTI_REGISTRAZIONE; i++) {
@@ -3376,7 +3420,7 @@ static void veglia(void *arg)
     int32_t ascolto_mostrato = -1;
     uint32_t pwr_lungo_ms = 0;   // quando e' stata vista l'ultima pressione lunga (0 = mai)
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(VEGLIA_PASSO_MS));
+        vTaskDelay(pdMS_TO_TICKS(schermo_spento ? VEGLIA_SPENTO_MS : VEGLIA_PASSO_MS));
         const bool lungo = batteria_tasto_pwr_lungo();
         bool pwr = batteria_tasto_pwr();
         if (lungo) {
@@ -3681,10 +3725,11 @@ void app_main(void)
     ESP_LOGI(TAG, "voce: memoria interna libera %u, blocco piu' grande %u", (unsigned)interna, (unsigned)blocco);
     // `orecchio` (28/11/2026) prima di `parla`: e' quello che deve esserci sempre. Priorita' 6, sopra dialogo e voce, come il
     // registratore di prima: legge i microfoni ogni 11 ms circa.
-    if (xTaskCreate(orecchio, "orecchio", PILA_ORECCHIO, NULL, 6, NULL) != pdPASS) {
+    if (xTaskCreate(orecchio, "orecchio", PILA_ORECCHIO, NULL, 6, &compito_orecchio) != pdPASS) {
+        compito_orecchio = NULL;
         ESP_LOGE(TAG, "voce: compito orecchio non creato");
         errore_msg("avvio", "Voce non disponibile: memoria interna piena (orecchio)");
-    }
+    } else boot_interruzione_avvia();
     if (xTaskCreate(parla, "parla", 8192, NULL, 5, NULL) != pdPASS
         && xTaskCreate(parla, "parla", 6144, NULL, 5, NULL) != pdPASS) {
         ESP_LOGE(TAG, "voce: compito non creato");
