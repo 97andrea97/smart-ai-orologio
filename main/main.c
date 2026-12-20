@@ -3334,23 +3334,37 @@ static void spegni_con_pwr(void)
 
 // Processore lento a schermo spento (02/12/2026, batteria). Con la gestione dell'energia di ESP-IDF (CONFIG_PM_ENABLE) il
 // processore va a 240 MHz solo finche' `blocco_veloce` e' preso, altrimenti a 80 MHz. 80 MHz e non meno: il bus delle
-// periferiche resta a 80 MHz, quindi schermo, I2C, microfoni e wifi lavorano come prima. Niente sonno leggero (light_sleep_enable
-// false): con LVGL, microfoni e cavo seriale non e' provato. Lo prende e lo lascia solo `veglia` (un compito solo: niente gare).
-static esp_pm_lock_handle_t blocco_veloce = NULL;
-static bool veloce_preso = false;
+// periferiche resta a 80 MHz, quindi schermo, I2C, microfoni e wifi lavorano come prima.
+// Sonno leggero automatico (20/12/2026, batteria: 25% l'ora a riposo il 19/12): quando nessun compito ha da fare il chip dorme
+// fino al prossimo risveglio (tickless, sdkconfig.defaults). `blocco_sveglio` lo vieta mentre serve: schermo acceso, voce,
+// registrazione, aggiornamento, wifi accesa, Bluetooth collegato o in annuncio. I driver di I2S, SPI e I2C tengono sveglio il chip
+// da soli mentre lavorano (blocco APB), il cavo USB con CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION.
+// I due blocchi li prende e li lascia solo `veglia` (un compito solo: niente gare).
+static esp_pm_lock_handle_t blocco_veloce = NULL, blocco_sveglio = NULL;
+static bool veloce_preso = false, sveglio_preso = false;
 
-static void processore_veloce(bool si)
+static void prendi_o_lascia(esp_pm_lock_handle_t b, bool *preso, bool si)
 {
-    if (!blocco_veloce || si == veloce_preso) return;
-    if ((si ? esp_pm_lock_acquire(blocco_veloce) : esp_pm_lock_release(blocco_veloce)) == ESP_OK) veloce_preso = si;
+    if (!b || si == *preso) return;
+    if ((si ? esp_pm_lock_acquire(b) : esp_pm_lock_release(b)) == ESP_OK) *preso = si;
 }
+static void processore_veloce(bool si) { prendi_o_lascia(blocco_veloce, &veloce_preso, si); }
+static void processore_sveglio(bool si) { prendi_o_lascia(blocco_sveglio, &sveglio_preso, si); }
 
 static void processore_avvia(void)
 {
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "veloce", &blocco_veloce) != ESP_OK) { blocco_veloce = NULL; return; }
-    processore_veloce(true);   // preso prima di configurare: con lo schermo acceso non c'e' mai un istante a 80 MHz
-    const esp_pm_config_t pm = { .max_freq_mhz = 240, .min_freq_mhz = 80, .light_sleep_enable = false };
-    const esp_err_t e = esp_pm_configure(&pm);
+    // Senza il blocco del sonno, niente sonno: meglio la batteria di prima che un orologio che dorme quando non deve.
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "sveglio", &blocco_sveglio) != ESP_OK) blocco_sveglio = NULL;
+    processore_veloce(true);   // presi prima di configurare: con lo schermo acceso non c'e' mai un istante a 80 MHz
+    processore_sveglio(true);
+    esp_pm_config_t pm = { .max_freq_mhz = 240, .min_freq_mhz = 80, .light_sleep_enable = blocco_sveglio != NULL };
+    esp_err_t e = esp_pm_configure(&pm);
+    if (e != ESP_OK && pm.light_sleep_enable) {
+        ESP_LOGW(TAG, "sonno leggero non attivo: %s", esp_err_to_name(e));
+        pm.light_sleep_enable = false;
+        e = esp_pm_configure(&pm);
+    }
     if (e != ESP_OK) ESP_LOGW(TAG, "processore lento non attivo: %s", esp_err_to_name(e));
 }
 
@@ -3397,7 +3411,11 @@ static void veglia(void *arg)
         // soltanto la risposta di un messaggio (voce_in_attesa, 19/12/2026: 80 MHz bastano per una domanda ogni tanto).
         // Dal 19/12/2026 lo schermo che si accende non riaccende piu' la wifi (prima dal 02/12/2026): la svegliano solo un
         // messaggio, un tocco che chiede qualcosa al PC (ponte_manda), la schermata Wifi, un aggiornamento e il controllo periodico.
-        processore_veloce(acceso || (voce_occupata && !voce_in_attesa) || audio_in_uso || scarico_in_corso || a >= 0);
+        const bool veloce = acceso || (voce_occupata && !voce_in_attesa) || audio_in_uso || scarico_in_corso || a >= 0;
+        processore_veloce(veloce);
+        // Sonno leggero (20/12/2026): mai mentre il processore va veloce, la wifi e' accesa, il Bluetooth e' collegato o
+        // annuncia, o il firmware nuovo e' ancora in prova. In attesa di una risposta con la wifi spenta si dorme fra una domanda e l'altra.
+        processore_sveglio(veloce || rete_fase() != RETE_SPENTA || telefono_attivo() || aggiorna_in_prova());
     }
 }
 

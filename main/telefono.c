@@ -79,6 +79,7 @@ static void avvia_annuncio(void);
 static volatile bool a_riposo = false, sincro = false;
 
 bool telefono_pronto(void) { return avviato && conn != BLE_HS_CONN_HANDLE_NONE && sicuro && iscritto; }
+bool telefono_attivo(void) { return avviato && (conn != BLE_HS_CONN_HANDLE_NONE || !a_riposo); }
 const char *telefono_stato(void) { return stato; }
 // Cosa manca quando il telefono e' collegato ma non pronto: senza, l'errore diceva "non collegato" anche col telefono li'.
 const char *telefono_mancante(void) {
