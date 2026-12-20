@@ -1,5 +1,13 @@
 # Orologio, stato
 
+20/12/2026: meno risvegli a schermo spento (misura a580482: 2726 s a schermo spento, 97% a 85%, 31918 risvegli, circa 12 al secondo)
+- Prima, a schermo spento: `parla` ogni 200 ms (5 al secondo), veglia ogni 400 ms (2,5), LVGL ogni 500 ms e timer_conferma ogni 500 ms (circa 2), `dialogo` ogni secondo (1), `orecchio` ogni secondo (1), `ritocco` ogni 2 s (0,5).
+- Fatto (main.c): `parla` quieto aspetta una notifica fino alla prossima domanda sullo stato, al piu' 5 s; `orecchio` rilegge BOOT ogni 60 s invece di 1 (l'interruzione a livello non perde pressioni); `ritocco` a riposo (niente voce, wifi, Bluetooth collegato, controllo, aggiornamento, passati i 30 s del Bluetooth) fa il giro ogni 10 s, con batteria ogni 30 s e controllo orario come prima; `dialogo` ogni 10 s quando la telemetria non puo' partire; LVGL dorme fino a 10 s e timer_conferma e' fermo a schermo spento. Schermo acceso e BOOT svegliano subito `parla` e `ritocco`; all'accensione LVGL si sveglia subito.
+- Atteso: circa 3 risvegli al secondo invece di 12. Resta veglia (2,5 al secondo): legge PWR sull'I2C ogni 400 ms perche' nei sorgenti non c'e' il piedino d'interruzione del chip della batteria. Per scendere sotto 1 al secondo: piedino dallo schema della scheda, oppure PWR letto ogni secondo (fino a 1 s di ritardo). Non fatto: da decidere.
+- Non toccati: touch (driver senza riposo, handle privato), codec e amplificatore (si aprono e chiudono a ogni uso; se il piedino dell'amplificatore scende alla chiusura non e' verificato), sensore di movimento (non presente nel pacchetto della scheda), alimentazioni del chip della batteria (registri non mappati nei sorgenti).
+- Rischi: non compilato in locale; esp_lvgl_port verificato sui sorgenti 2.9.3 (le note 2.9.1-2.9.3 non toccano task_max_sleep_ms ne' lvgl_port_task_wake), qui c'e' 2.9.0; un driver che usasse le notifiche dei compiti `parla` o `ritocco` riceverebbe un risveglio in piu'; telemetria a schermo appena acceso fino a 10 s dopo.
+- Da misurare: r al secondo a schermo spento (obiettivo circa 3), %/ora a schermo spento col Bluetooth a riposo, e che BOOT, PWR, controllo orario, risposte attese e Bluetooth funzionino come prima.
+
 20/12/2026, misura con a580482: 93% alle 19:21, 80% alle 20:30, schermo spento, al polso, Bluetooth collegato: circa 11% l'ora (prima 25%). Col Bluetooth collegato il blocco "sveglio" vieta il sonno leggero (telefono_attivo, riga 7 qui sotto): resta da misurare col Bluetooth staccato e da valutare il sonno anche a Bluetooth collegato.
 
 20/12/2026: Aggiorna con la wifi spenta e senza telefono accende la wifi solo per quel tocco (fino a 45 s, rilasciata a ogni uscita; se non si collega lo dice); "non_ancora_compilato" detto in parole. Non provato sul vero.
