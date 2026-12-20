@@ -339,8 +339,14 @@ static void ridisegnato(lv_event_t *e)   // evento del display, nel compito di L
 
 // LVGL a schermo spento (20/12/2026, batteria): fermi il contatore a 5 ms del pacchetto (lvgl_port_stop) e il giro di ridisegno
 // (ogni 33 ms), che terrebbero sveglio il chip. Il tempo di LVGL viene da FreeRTOS (lv_tick_set_cb in app_main), quindi scorre
-// lo stesso; gli altri timer di LVGL restano accesi (timer_conferma ogni 500 ms, la schermata Wifi) e il compito di LVGL si
-// sveglia al piu' ogni mezzo secondo. Il touch lavora a interruzione (esp_lvgl_port) e non sveglia il chip dal sonno leggero.
+// lo stesso; gli altri timer di LVGL restano accesi (la schermata Wifi) e il compito di LVGL si sveglia al piu' ogni
+// LVGL_SONNO_MAX_MS. Il touch lavora a interruzione (esp_lvgl_port) e non sveglia il chip dal sonno leggero.
+// Dal 20/12/2026 (risvegli, misura a580482: 12 al secondo) anche timer_conferma (ogni 500 ms) si ferma a schermo spento: rimette
+// solo le scritte "Si'" scadute, e lo fa al primo giro dopo l'accensione. All'accensione il compito di LVGL si sveglia subito
+// (lvgl_port_task_wake), senza aspettare la fine del suo sonno.
+#define LVGL_SONNO_MAX_MS 10000   // task_max_sleep_ms del pacchetto (era 500); a schermo acceso il ridisegno lo sveglia ogni 33 ms
+static lv_timer_t *conferma_timer = NULL;   // timer_conferma, creato in disegna()
+
 static void lvgl_lento(bool si)
 {
     lv_timer_t *ridisegno = lv_display_get_refr_timer(lv_display_get_default());
@@ -348,9 +354,12 @@ static void lvgl_lento(bool si)
         if (lvgl_port_stop() != ESP_OK) { ESP_LOGW(TAG, "LVGL: contatore non fermato"); return; }
         lv_timer_enable(true);   // lvgl_port_stop li ferma tutti: senza, il compito di LVGL girerebbe ogni 2 ms
         if (ridisegno) lv_timer_pause(ridisegno);
+        if (conferma_timer) lv_timer_pause(conferma_timer);
     } else {
         if (ridisegno) lv_timer_resume(ridisegno);
+        if (conferma_timer) lv_timer_resume(conferma_timer);
         if (lvgl_port_resume() != ESP_OK) ESP_LOGW(TAG, "LVGL: contatore non ripartito");
+        lvgl_port_task_wake(LVGL_PORT_EVENT_USER, NULL);   // il compito puo' dormire fino a LVGL_SONNO_MAX_MS
     }
 }
 
@@ -1998,7 +2007,7 @@ static void disegna_box_richieste(lv_obj_t *genitore)
     lv_obj_remove_flag(box_rich, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(box_rich, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(box_rich, LV_OBJ_FLAG_HIDDEN);
-    lv_timer_create(timer_conferma, 500, NULL);
+    conferma_timer = lv_timer_create(timer_conferma, 500, NULL);   // fermato a schermo spento (lvgl_lento)
 }
 
 // ---- schermata Impostazioni (29/11/2026) -------------------------------------------------------------------------
@@ -3760,7 +3769,19 @@ void app_main(void)
 
     // Schermo PRIMA del wifi: la sua memoria per i trasferimenti si prende quando c'e'. Il pacchetto della
     // scheda e' la copia corretta di Waveshare in components\ (vedi components\LEGGIMI.md).
-    bsp_display_start();
+    // Come bsp_display_start() (stessa configurazione del pacchetto), ma col compito di LVGL che dorme fino a LVGL_SONNO_MAX_MS
+    // invece di 500 ms quando non ha timer da far girare (a schermo spento, 20/12/2026, risvegli).
+    bsp_display_cfg_t schermo_cfg = {
+        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
+        .buffer_size = BSP_LCD_DRAW_BUFF_SIZE,
+        .double_buffer = BSP_LCD_DRAW_BUFF_DOUBLE,
+        .flags = {
+            .buff_dma = true,
+            .buff_spiram = false,
+        },
+    };
+    schermo_cfg.lvgl_port_cfg.task_max_sleep_ms = LVGL_SONNO_MAX_MS;
+    bsp_display_start_with_config(&schermo_cfg);
     bsp_display_lock(0);
     lv_tick_set_cb(adesso_ms);   // tempo di LVGL da FreeRTOS: scorre anche col contatore del pacchetto fermo (lvgl_lento)
     disegna();
