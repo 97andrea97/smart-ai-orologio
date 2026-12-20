@@ -211,6 +211,9 @@ static int batt_mv = -1;   // tensione in millivolt, -1 = non letta
 // semmai solo quando comunica per altro di necessario". La batteria viaggia dentro i messaggi che l'orologio manda gia' per altro.
 // Un messaggio con "batt" in coda: il piu' lungo (aggiorna, 75 caratteri) piu' "batt" (al massimo circa 170 dal 13/12/2026).
 #define RICHIESTA_CON_BATTERIA 320
+// Sonno leggero (20/12/2026): secondi passati a dormire e risvegli, dall'avvio. Li scrive solo uscito_dal_sonno (compito IDLE),
+// a 32 bit per leggerli interi da un altro compito.
+static volatile uint32_t sonno_s = 0, risvegli = 0;
 static volatile uint32_t acceso_ms = 0;    // millisecondi di schermo acceso dall'avvio, fino all'ultimo spegnimento
 static volatile uint32_t acceso_dal = 0;   // quando si e' acceso l'ultima volta (all'avvio e' acceso)
 // Cosa resta acceso (13/12/2026, consumo da capire): millisecondi dall'avvio col processore a 240 MHz, con la radio wifi accesa e
@@ -397,12 +400,14 @@ static const char *con_batteria(const char *json, char *fuori, size_t cap)
 {
     size_t n = strlen(json);
     if (batt_percento < 0 || n < 2 || json[n - 1] != '}') return json;
+    // Dal 20/12/2026: secondi nel sonno leggero (l) e risvegli dal sonno (r), dall'avvio (uscito_dal_sonno).
     int k = snprintf(fuori, cap, "%.*s,\"batt\":{\"p\":%d,\"c\":%d,\"mv\":%d,\"s\":%d,\"a\":%lu,\"u\":%lu,\"f\":%lu,\"w\":%lu,\"b\":%lu,"
-                     "\"v\":\"%.24s\"}}",
+                     "\"l\":%lu,\"r\":%lu,\"v\":\"%.24s\"}}",
                      (int)(n - 1), json, batt_percento, batt_in_carica ? 1 : 0, batt_mv, schermo_spento ? 0 : 1,
                      (unsigned long)secondi_acceso(), (unsigned long)(xTaskGetTickCount() / configTICK_RATE_HZ),
                      (unsigned long)(veloce_tot_ms / 1000), (unsigned long)(wifi_tot_ms / 1000),
-                     (unsigned long)(telefono_tot_ms / 1000), esp_app_get_description()->version);
+                     (unsigned long)(telefono_tot_ms / 1000), (unsigned long)sonno_s, (unsigned long)risvegli,
+                     esp_app_get_description()->version);
     if (k < 0 || (size_t)k >= cap) return json;
     return fuori;
 }
@@ -3414,6 +3419,17 @@ static void prendi_o_lascia(esp_pm_lock_handle_t b, bool *preso, bool si)
 static void processore_veloce(bool si) { prendi_o_lascia(blocco_veloce, &veloce_preso, si); }
 static void processore_sveglio(bool si) { prendi_o_lascia(blocco_sveglio, &sveglio_preso, si); }
 
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+// Dopo ogni sonno leggero, nel compito IDLE: niente che blocchi (esp_pm.h). Conta per la telemetria (con_batteria).
+static esp_err_t uscito_dal_sonno(int64_t us, void *arg)
+{
+    (void)arg;
+    static uint64_t tot_us = 0;
+    if (us > 0) { tot_us += (uint64_t)us; sonno_s = (uint32_t)(tot_us / 1000000); risvegli++; }
+    return ESP_OK;
+}
+#endif
+
 static void processore_avvia(void)
 {
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "veloce", &blocco_veloce) != ESP_OK) { blocco_veloce = NULL; return; }
@@ -3429,6 +3445,12 @@ static void processore_avvia(void)
         e = esp_pm_configure(&pm);
     }
     if (e != ESP_OK) ESP_LOGW(TAG, "processore lento non attivo: %s", esp_err_to_name(e));
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    if (e == ESP_OK && pm.light_sleep_enable) {
+        esp_pm_sleep_cbs_register_config_t cb = { .exit_cb = uscito_dal_sonno };
+        if (esp_pm_light_sleep_register_cbs(&cb) != ESP_OK) ESP_LOGW(TAG, "sonno leggero: conteggio non attivo");
+    }
+#endif
 }
 
 // Veglia: tasto PWR (breve e lungo) e spegnimento dello schermo dopo un po' senza tocchi. BOOT qui non fa piu' niente: non
