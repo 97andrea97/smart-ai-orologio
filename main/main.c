@@ -363,6 +363,16 @@ static void lvgl_lento(bool si)
     }
 }
 
+// A schermo spento `parla` e `ritocco` dormono a lungo (20/12/2026, risvegli): li svegliano subito lo schermo che si accende
+// e BOOT premuto (orecchio), cioe' gli eventi a cui prima rispondevano entro 200 ms e 2 s.
+static TaskHandle_t compito_parla = NULL, compito_ritocco = NULL;
+
+static void sveglia_compiti(void)
+{
+    if (compito_parla) xTaskNotifyGive(compito_parla);
+    if (compito_ritocco) xTaskNotifyGive(compito_ritocco);
+}
+
 static void accendi_bloccato(void)
 {
     if (!schermo_spento) return;
@@ -377,6 +387,7 @@ static void accendi_bloccato(void)
     acceso_dal = adesso_ms();
     schermo_spento = false;
     punto_da_chiedere = true;   // la schermata dell'assistente si aggiorna appena lo schermo si riaccende
+    sveglia_compiti();          // dopo schermo_spento = false: si svegliano col passo di schermo acceso
 }
 
 static void spegni_bloccato(void)
@@ -2431,6 +2442,7 @@ static const char *origine_di(const char *json)
 #define TELEMETRIA_PAUSA_MS       2000     // fra una spedizione riuscita e la prossima
 #define TELEMETRIA_RIPROVA_MS     30000    // dopo un insuccesso, poi si raddoppia fino a...
 #define TELEMETRIA_RIPROVA_MAX_MS 120000   // ...due minuti: abbastanza raro per la batteria, abbastanza presto quando il PC torna
+#define DIALOGO_SPENTO_MS         10000    // attesa di `dialogo` quando la telemetria non puo' partire (20/12/2026, risvegli)
 
 static bool in_controllo(void) { return (int32_t)(controllo_fino_ms - adesso_ms()) > 0; }
 
@@ -2444,7 +2456,10 @@ static void dialogo(void *arg)
     richiesta_t r;
     uint32_t telemetria_dopo = 0, telemetria_attesa = TELEMETRIA_RIPROVA_MS;
     for (;;) {
-        if (xQueueReceive(richieste, &r, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        // 20/12/2026 (risvegli): quando la telemetria non puo' partire comunque (schermo spento fuori dal controllo e, In
+        // ascolto, senza rete) si guarda ogni DIALOGO_SPENTO_MS invece di ogni secondo. Le richieste in coda svegliano subito.
+        const bool lento = schermo_spento && !in_controllo() && (consumo != CONSUMO_IN_ASCOLTO || !in_linea_rete());
+        if (xQueueReceive(richieste, &r, pdMS_TO_TICKS(lento ? DIALOGO_SPENTO_MS : 1000)) != pdTRUE) {
             // Niente in coda: e' il momento della telemetria, se la voce non sta lavorando e la wifi c'e'. In Risparmio (29/11/2026)
             // a schermo spento non parte da sola, nemmeno a ritentare: gli eventi aspettano nella coda (poche voci) lo schermo
             // acceso, che c'e' quasi sempre nei 30 s dopo un giro di voce o un errore, cioe' quando nascono.
@@ -2512,7 +2527,8 @@ static void dialogo(void *arg)
 // di fila (REQUIRED_STABLE_SAMPLES). Qui ogni PASSO_TASTO_MS, e durante la registrazione a ogni lettura dei microfoni
 // (circa 11 ms). Un tasto fisico invece di uno sullo schermo: si trova al tatto e funziona anche a schermo spento.
 #define PASSO_TASTO_MS 10
-#define PASSO_QUIETO_MS 200   // `parla` a schermo spento e senza lavoro (20/12/2026, batteria)
+#define PASSO_QUIETO_MS 200   // `parla` a schermo spento e senza lavoro (20/12/2026, batteria): attesa minima
+#define PARLA_SPENTO_MAX_MS 5000   // e massima (20/12/2026, risvegli); ponte_pulisci chiude dopo 15 s, quindi resta in tempo
 #define TASTO_STABILE  3
 // Fra due richieste di stato aspetta quanto dice il PC (riprova_ms, regola in pc/regole.mjs); questi limiti valgono solo
 // se il numero arrivasse strano. Assoluti: tempi di chi guarda il polso.
@@ -2988,7 +3004,9 @@ static registrazione_t posti[POSTI_REGISTRAZIONE];
 // aspetta l'interruzione di BOOT giu' (livello basso, sveglia anche dal sonno leggero come nell'esempio light_sleep di ESP-IDF),
 // poi legge col filtro di sempre. L'interruzione si spegne da sola alla prima chiamata: a livello, ritornerebbe finche' BOOT e' giu'.
 // Ogni ATTESA_BOOT_MS rilegge comunque: un'interruzione persa ritarda la pressione, non la perde.
-#define ATTESA_BOOT_MS 1000
+// 20/12/2026 (risvegli): da 1 s a 60 s. L'interruzione e' a livello: accesa con BOOT gia' giu' scatta subito, quindi una
+// pressione non si perde; la rilettura resta solo come riserva.
+#define ATTESA_BOOT_MS 60000
 static TaskHandle_t compito_orecchio = NULL;
 static bool boot_con_interruzione = false;
 
@@ -3030,6 +3048,7 @@ static void orecchio(void *arg)
         const bool premuto = ora && !prima;
         prima = ora;
         if (!premuto) continue;
+        sveglia_compiti();   // `ritocco` sveglia Bluetooth e wifi per il messaggio senza aspettare il suo giro lungo
         // Wifi spenta a schermo spento (02/12/2026): si riaccende subito, cosi' si collega mentre si parla. Prima di prendere
         // la memoria per registrare: la wifi chiede memoria interna quando riparte.
         // Col telefono collegato (07/12/2026) la voce passa di li' e la wifi resta spenta.
@@ -3060,6 +3079,7 @@ static void orecchio(void *arg)
         voce_campioni_pronti = 0;
         __sync_synchronize();
         g->pieno = true;   // da qui `parla` puo' gia' mandare i pezzi pronti
+        if (compito_parla) xTaskNotifyGive(compito_parla);   // `parla` a schermo spento puo' dormire fino a PARLA_SPENTO_MAX_MS
         long n = voce_registra(pcm, max, continua_registrazione);
         // Microfoni non aperti (niente letto): di solito manca la memoria interna che l'I2S chiede (circa 17 KB) perche' la
         // connessione sicura e' aperta (LEZIONI_OROLOGIO.md). Si chiude e si riprova una volta, se BOOT e' ancora giu'.
@@ -3306,13 +3326,26 @@ static void parla(void *arg)
     char *risposta = (char *)heap_caps_malloc(RISPOSTA_VOCE_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     schermo_voce = (char *)heap_caps_malloc(RISPOSTA_VOCE_CAP + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!risposta || !schermo_voce) { ESP_LOGE(TAG, "voce: memoria"); errore_msg("voce", "Voce non disponibile: PSRAM piena"); vTaskDelete(NULL); return; }
+    compito_parla = xTaskGetCurrentTaskHandle();   // solo da qui: un compito che si cancella non riceve notifiche
     bool segui = false, spento_prima = false;
     uint32_t prossima = 0, passo = 0;
     for (;;) {
         // A schermo spento e senza voce da mandare o suonare (al piu' una risposta da aspettare) basta guardare ogni
         // PASSO_QUIETO_MS (20/12/2026, batteria): ogni 10 ms il chip non dormirebbe mai. Un messaggio nuovo accende lo schermo.
+        // 20/12/2026 (risvegli): quieto, aspetta una notifica (BOOT che riempie un posto, lo schermo che si accende) fino alla
+        // prossima domanda sullo stato o al piu' PARLA_SPENTO_MAX_MS, mai meno di PASSO_QUIETO_MS.
         const bool quieto = schermo_spento && (!voce_occupata || voce_in_attesa);
-        vTaskDelay(pdMS_TO_TICKS(quieto ? PASSO_QUIETO_MS : PASSO_TASTO_MS));
+        if (quieto) {
+            uint32_t attesa = PARLA_SPENTO_MAX_MS;
+            if (segui) {
+                const int32_t manca = (int32_t)(prossima - adesso_ms());
+                attesa = manca <= 0 ? 0 : (uint32_t)manca < attesa ? (uint32_t)manca : attesa;
+            }
+            if (attesa < PASSO_QUIETO_MS) attesa = PASSO_QUIETO_MS;
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(attesa));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
+        }
         // La registrazione da mandare: la piu' vecchia fra i posti pieni (la registra `orecchio`, che parte da solo).
         registrazione_t *g = NULL;
         for (int i = 0; i < POSTI_REGISTRAZIONE; i++) {
@@ -3622,12 +3655,25 @@ static void memoria_pile(void)
              (unsigned)uxTaskGetNumberOfTasks());
 }
 
+// Ritocco a riposo (20/12/2026, risvegli): a schermo spento, senza voce, wifi, Bluetooth collegato, controllo, aggiornamento e
+// passati i 30 s del Bluetooth, il giro si fa ogni RITOCCO_SPENTO_MS invece di 2 s e conta per RITOCCO_SPENTO_GIRI giri (i
+// conti a giri, batteria ogni 30 s e tentativi del Bluetooth, restano a tempo). Lo schermo acceso e BOOT lo svegliano subito
+// (sveglia_compiti); dopo un risveglio il giro seguente e' di nuovo a 2 s, cosi' vede la voce appena partita.
+#define RITOCCO_PASSO_MS   2000
+#define RITOCCO_SPENTO_MS  10000
+#define RITOCCO_SPENTO_GIRI (RITOCCO_SPENTO_MS / RITOCCO_PASSO_MS)
+
+// Vero se fra il giro di prima (giro - passi) e questo si e' passato un multiplo di n: "giro % n == 0" con passi da piu' di 1.
+static bool ogni_giri(int giro, int passi, int n) { return giro == 0 || giro / n != (giro - passi) / n; }
+
 // Ogni 2 secondi la riga di stato (wifi) si aggiorna da sola.
 static void ritocco(void *arg)
 {
     (void)arg;
+    compito_ritocco = xTaskGetCurrentTaskHandle();
     uint32_t giro_prima = adesso_ms();
-    for (int giro = 0;; giro++) {
+    bool svegliato = false;
+    for (int giro = 0, passi = 1;; giro += passi) {
         {   // Cosa e' rimasto acceso nel giro appena passato (stato letto adesso: l'errore e' di un giro).
             const uint32_t ora = adesso_ms(), d = ora - giro_prima;
             giro_prima = ora;
@@ -3635,7 +3681,7 @@ static void ritocco(void *arg)
             if (rete_fase() != RETE_SPENTA) wifi_tot_ms += d;
             if (telefono_pronto()) telefono_tot_ms += d;
         }
-        if (giro % LETTURA_BATTERIA_OGNI == 0) {
+        if (ogni_giri(giro, passi, LETTURA_BATTERIA_OGNI)) {
             int p; bool c;
             int mv;
             if (batteria_tensione(&mv)) batt_mv = mv;   // prima della percentuale: la cura guarda anche la tensione
@@ -3700,7 +3746,7 @@ static void ritocco(void *arg)
             if (ok || ++telefono_tentativi >= TELEFONO_TENTATIVI) telefono_tentato = true;
             else telefono_prossimo = giro + 30;
         }
-        if (giro % 15 == 0) memoria_pile();
+        if (ogni_giri(giro, passi, 15)) memoria_pile();
         // Bluetooth solo quando serve (19/12/2026, batteria): annuncio e collegamento col telefono a schermo acceso, durante un
         // messaggio, nel controllo periodico e per TELEFONO_RIPOSO_DOPO_MS dopo lo spegnimento dello schermo; poi a riposo. La
         // pila resta avviata (riavviarla chiede memoria interna che puo' mancare, 13/12/2026). Se uno scambio col telefono e'
@@ -3725,7 +3771,17 @@ static void ritocco(void *arg)
         } else if (tenere || voce_vuole_wifi || controllo_wifi) {
             rete_sveglia();
         }
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        const bool a_riposo = schermo_spento && !voce_occupata && !scarico_in_corso && !controllo_dal && !in_controllo()
+                              && !aggiorna_in_prova() && !wifi_schermo_aperto() && !telefono_pronto()
+                              && rete_fase() == RETE_SPENTA && t - spento_dal_ms >= TELEFONO_RIPOSO_DOPO_MS;
+        if (a_riposo && !svegliato) {
+            svegliato = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(RITOCCO_SPENTO_MS)) != 0;
+            passi = svegliato ? 1 : RITOCCO_SPENTO_GIRI;
+        } else {
+            svegliato = false;
+            passi = 1;
+            vTaskDelay(pdMS_TO_TICKS(RITOCCO_PASSO_MS));
+        }
     }
 }
 
