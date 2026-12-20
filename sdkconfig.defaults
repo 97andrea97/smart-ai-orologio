@@ -77,8 +77,20 @@ CONFIG_ESP_WIFI_RX_BA_WIN=12
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
 
 # Batteria (02/12/2026): gestione dell'energia di ESP-IDF, per il processore a 80 MHz a schermo spento (main.c, processore_avvia).
-# Niente sonno leggero e niente avvio automatico: la frequenza la decide main.c col suo blocco.
 CONFIG_PM_ENABLE=y
+# Batteria (20/12/2026): sonno leggero automatico a schermo spento. Misura del 19/12: 25% l'ora a riposo, il processore non
+# dormiva mai. FreeRTOS dorme fra un risveglio e l'altro (tickless); main.c tiene sveglio il chip col blocco "sveglio" quando
+# serve (schermo, audio, wifi, Bluetooth attivo, aggiornamento).
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+# Senza questa il controllore Bluetooth, acceso, vieta il sonno leggero per sempre (blocco "btLS" in bt.c): il cristallo principale
+# resta acceso nel sonno e fa da orologio al Bluetooth.
+CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
+# Col cavo USB collegato niente sonno leggero: la seriale e i registri restano vivi (si riconosce dai pacchetti USB, senza timer).
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
+# Il processore non si spegne nel sonno: spegnerlo chiede memoria interna per salvarne lo stato, e quella e' poca.
+CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP=n
+# Per contare tempo nel sonno e risvegli nella telemetria (main.c, con_batteria).
+CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
 
 # Bluetooth col telefono (07/12/2026, main/telefono.c): NimBLE, solo periferica con un collegamento, memoria del Bluetooth nella
 # PSRAM per lasciare la interna a schermo e wifi. Abbinamento solo LE Secure Connections, ricordato nella NVS (al massimo 3 telefoni).
