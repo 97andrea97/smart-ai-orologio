@@ -334,9 +334,27 @@ static void ridisegnato(lv_event_t *e)   // evento del display, nel compito di L
     bsp_display_backlight_on();
 }
 
+// LVGL a schermo spento (20/12/2026, batteria): fermi il contatore a 5 ms del pacchetto (lvgl_port_stop) e il giro di ridisegno
+// (ogni 33 ms), che terrebbero sveglio il chip. Il tempo di LVGL viene da FreeRTOS (lv_tick_set_cb in app_main), quindi scorre
+// lo stesso; gli altri timer di LVGL restano accesi (timer_conferma ogni 500 ms, la schermata Wifi) e il compito di LVGL si
+// sveglia al piu' ogni mezzo secondo. Il touch lavora a interruzione (esp_lvgl_port) e non sveglia il chip dal sonno leggero.
+static void lvgl_lento(bool si)
+{
+    lv_timer_t *ridisegno = lv_display_get_refr_timer(lv_display_get_default());
+    if (si) {
+        if (lvgl_port_stop() != ESP_OK) { ESP_LOGW(TAG, "LVGL: contatore non fermato"); return; }
+        lv_timer_enable(true);   // lvgl_port_stop li ferma tutti: senza, il compito di LVGL girerebbe ogni 2 ms
+        if (ridisegno) lv_timer_pause(ridisegno);
+    } else {
+        if (ridisegno) lv_timer_resume(ridisegno);
+        if (lvgl_port_resume() != ESP_OK) ESP_LOGW(TAG, "LVGL: contatore non ripartito");
+    }
+}
+
 static void accendi_bloccato(void)
 {
     if (!schermo_spento) return;
+    lvgl_lento(false);
     if (bsp_display_sleep(false) != ESP_OK) ESP_LOGW(TAG, "pannello: risveglio non riuscito");
     lv_display_enable_invalidation(NULL, true);
     lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
@@ -357,6 +375,7 @@ static void spegni_bloccato(void)
     bsp_display_backlight_off();
     lv_display_enable_invalidation(NULL, false);
     if (bsp_display_sleep(true) != ESP_OK) ESP_LOGW(TAG, "pannello: riposo non riuscito");
+    lvgl_lento(true);
     acceso_ms += adesso_ms() - acceso_dal;
     spento_dal_ms = adesso_ms();
     schermo_spento = true;
@@ -3686,6 +3705,7 @@ void app_main(void)
     // scheda e' la copia corretta di Waveshare in components\ (vedi components\LEGGIMI.md).
     bsp_display_start();
     bsp_display_lock(0);
+    lv_tick_set_cb(adesso_ms);   // tempo di LVGL da FreeRTOS: scorre anche col contatore del pacchetto fermo (lvgl_lento)
     disegna();
     // La copia di fabbrica parte con luminosita' 0 (bsp/display.h: "The display's backlight is not turned on"):
     // senza questa riga lo schermo resta nero (visto sul vero il 25/11/2026). Come il firmware di fabbrica
