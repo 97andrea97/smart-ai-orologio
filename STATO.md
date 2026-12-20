@@ -1,5 +1,7 @@
 # Orologio, stato
 
+20/12/2026, misura con a580482: 93% alle 19:21, 80% alle 20:30, schermo spento, al polso, Bluetooth collegato: circa 11% l'ora (prima 25%). Col Bluetooth collegato il blocco "sveglio" vieta il sonno leggero (telefono_attivo, riga 7 qui sotto): resta da misurare col Bluetooth staccato e da valutare il sonno anche a Bluetooth collegato.
+
 20/12/2026: Aggiorna con la wifi spenta e senza telefono accende la wifi solo per quel tocco (fino a 45 s, rilasciata a ogni uscita; se non si collega lo dice); "non_ancora_compilato" detto in parole. Non provato sul vero.
 
 20/12/2026 (commit 96123e9, fcb778c, 9cf4989, f4bd359, 3fc3107): sonno leggero automatico a schermo spento
