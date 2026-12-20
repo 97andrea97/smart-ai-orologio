@@ -1,5 +1,14 @@
 # Orologio, stato
 
+20/12/2026 (commit 96123e9, fcb778c, 9cf4989, f4bd359, 3fc3107): sonno leggero automatico a schermo spento
+- Misurato prima: 64% a 39% in 3635 s a riposo (circa 25% l'ora) con schermo acceso 69 s, wifi 33 s, processore veloce 65 s, Bluetooth 70 s: il consumo di base veniva dal processore che non dormiva mai.
+- Fatto: sonno leggero automatico di ESP-IDF (tickless, sdkconfig.defaults). Blocco "sveglio" (main.c, veglia) che lo vieta con schermo acceso, voce o registrazione, aggiornamento, wifi accesa, Bluetooth collegato o in annuncio (telefono_attivo), firmware in prova; col cavo USB collegato non dorme (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION). Cristallo principale acceso nel sonno per il Bluetooth (senza, il Bluetooth vieta il sonno per sempre).
+- A schermo spento: BOOT a interruzione (sveglia dal sonno, rilettura comunque ogni secondo) invece della lettura ogni 10 ms; `parla` ogni 200 ms invece di 10; PWR letto ogni 400 ms invece di 200; LVGL senza contatore a 5 ms e senza ridisegno (tempo da FreeRTOS), il suo compito si sveglia al piu' ogni 500 ms.
+- Telemetria: nuove chiavi l (secondi nel sonno leggero) e r (risvegli) in "batt". Il PC (pc/batteria.mjs) oggi tiene solo f, w, b: per salvarle va aggiunto l e r li', nel repo smart-AI (non toccato).
+- Il touch non sveglia il chip dal sonno (scelta: niente sveglia sul suo piedino, cambierebbe l'interruzione del driver). Non serve: dal 29/11 il tocco non accende lo schermo.
+- Rischi: non compilato in locale (opzioni e funzioni verificate sui sorgenti di ESP-IDF v5.5.5, esp_lvgl_port 2.9 e LVGL 9.5.0); cristallo acceso nel sonno (consuma un po'); con BOOT tenuto giu' a lungo dopo una registrazione il chip si risveglia di continuo finche' non si rilascia; LVGL fermato e ripreso a ogni spegnimento e accensione (se lo schermo non si riaccende bene, e' il primo sospetto); touch, schermo e I2C nel sonno non provati sul vero.
+- Da misurare: %/ora a schermo spento (obiettivo molto sotto il 25%), l rispetto a u (quota del tempo nel sonno), r (risvegli), e che BOOT, PWR, controllo periodico e Bluetooth funzionino come prima.
+
 19/12/2026 (commit e5b7c92, 1b1665b): batteria prima di tutto
 - Misurato prima: in 1655 s wifi accesa 1550 s e processore a 240 MHz 1548 s, schermo acceso 163 s, Bluetooth mai collegato dal 13/12.
 - Attesa della risposta a un messaggio: a schermo spento senza telefono la wifi si spegne fra una domanda e l'altra; domande dopo 20 s, 40, 80, 160, poi ogni 5 minuti (l'ultima prima dei 35 minuti limite); lo schermo che si accende ne fa partire una subito. Processore a 80 MHz mentre si aspetta. Il PC tiene la risposta (pc/orologio_voce.mjs: nessuna modifica).
