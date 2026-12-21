@@ -123,8 +123,8 @@ static volatile bool in_impostazioni = false;
 // Il tasto che apre le Impostazioni (29/11/2026): in alto a sinistra, piccolo, con l'icona della rotella
 // (LV_SYMBOL_SETTINGS dei caratteri Montserrat di LVGL) al posto della scritta in mezzo alla lista. Solo da sbloccato.
 static lv_obj_t *tasto_ingranaggio = NULL;
-// Silenzioso (03/12/2026): dal 21/12/2026 e' una voce delle Impostazioni (tasto_silenzio_testo), non piu' un'icona in alto,
-// perche' l'altoparlante in alto ora ferma la lettura. Qui perche' aggiorna_bloccato e disegna_impostazioni lo usano prima.
+// Silenzioso (03/12/2026): dal 21/12/2026 sera e' di nuovo l'altoparlante in alto (tocco_ferma), che fuori da una lettura passa
+// fra voce e silenzioso. tasto_silenzio_testo resta NULL (niente voce nelle Impostazioni); la scritta si aggiorna solo se c'e'.
 static lv_obj_t *tasto_silenzio_testo = NULL;
 // Fila in alto (21/12/2026), sulla riga dell'ora spostata a sinistra: Aggiornami (freccia), Ferma (altoparlante) e rotella.
 // Solo da sbloccato e abbinato, fuori dalle Impostazioni.
@@ -632,7 +632,6 @@ static void abilita(lv_obj_t *o, bool si)
 // Gli stati dei tasti, da leggendo e velocita. Col blocco di LVGL preso.
 static void aggiorna_tasti_voce_bloccato(void)
 {
-    for (int q = 0; q < 2; q++) abilita(tasti_voce[q].ferma, leggendo);
     if (tasto_velocita_testo) lv_label_set_text_fmt(tasto_velocita_testo, "Velocita' lettura: %s", VELOCITA_SCRITTA[velocita]);
 }
 
@@ -666,13 +665,16 @@ static void tocco_ripeti(lv_event_t *e)
     if (leggendo) ferma_ascolto = true;   // da capo: la lettura in corso si chiude
 }
 
-// L'altoparlante: ferma la lettura in corso, senza ripresa (21/12/2026, al posto di Pausa).
+static void tocco_silenzio(lv_event_t *e);    // piu' sotto, col resto del Silenzioso
+static void silenzio_icona_bloccato(void);
+
+// L'altoparlante (21/12/2026, al posto di Pausa; chiarito da Andrea lo stesso giorno): durante una lettura la ferma, senza
+// ripresa (per riascoltare la freccia); fuori da una lettura passa fra voce (gli aggiornamenti si leggono da soli) e silenzioso
+// (solo schermo). L'icona dice lo stato: altoparlante o altoparlante barrato.
 static void tocco_ferma(lv_event_t *e)
 {
-    (void)e;
-    if (!leggendo) return;
-    ferma_ascolto = true;
-    vibra(30);
+    if (leggendo) { ferma_ascolto = true; vibra(30); return; }
+    tocco_silenzio(e);
 }
 
 static void tocco_velocita(lv_event_t *e)
@@ -725,7 +727,7 @@ static void crea_tasti_voce(lv_obj_t *genitore, int q)
     t->ripeti = tasto_voce_w(fila, LV_SYMBOL_REFRESH, 96, true, tocco_ripeti, q, NULL);
     t->ferma = tasto_voce_w(fila, LV_SYMBOL_VOLUME_MAX, 96, false, tocco_ferma, q, NULL);
     abilita(t->ripeti, false);
-    abilita(t->ferma, false);
+    silenzio_icona_bloccato();   // altoparlante sempre attivo: ferma la lettura o passa fra voce e silenzioso
 }
 
 // Un tasto rotondo della fila in alto, con un'icona dei caratteri Montserrat di LVGL. Col blocco di LVGL preso.
@@ -1268,6 +1270,10 @@ static volatile bool silenzio_prima = false;    // lo stato di prima del tocco, 
 // La scritta dallo stato (dal 21/12/2026 una voce delle Impostazioni, non piu' un'icona). Col blocco di LVGL preso.
 static void silenzio_icona_bloccato(void)
 {
+    for (int q = 0; q < 2; q++) {
+        lv_obj_t *s = tasti_voce[q].ferma ? lv_obj_get_child(tasti_voce[q].ferma, 0) : NULL;
+        if (s) lv_label_set_text(s, voce_silenziata ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+    }
     if (!tasto_silenzio_testo) return;
     lv_label_set_text(tasto_silenzio_testo, voce_silenziata ? "Voce AI: silenziosa" : "Voce AI: attiva");
 }
@@ -2210,8 +2216,7 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     // Velocita' di lettura e Silenzioso (21/12/2026): prima erano tasti accanto al punto e in alto.
     snprintf(testo, sizeof testo, "Velocita' lettura: %s", VELOCITA_SCRITTA[velocita]);
     tasto_impostazione(impostazioni, testo, tocco_velocita, &tasto_velocita_testo);
-    tasto_impostazione(impostazioni, "Voce AI: attiva", tocco_silenzio, &tasto_silenzio_testo);
-    silenzio_icona_bloccato();
+    silenzio_icona_bloccato();   // la voce Silenzioso non sta piu' qui: e' l'altoparlante in alto (21/12/2026)
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
     // Quinto senza Risponde, sesto con: cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330, il sesto si raggiunge scorrendo.
@@ -2281,7 +2286,7 @@ static void disegna(void)
     tasti_voce[QUALE_PUNTO].ripeti = tasto_aggiorna;
     tasti_voce[QUALE_PUNTO].ferma = tasto_ferma;
     abilita(tasto_aggiorna, false);
-    abilita(tasto_ferma, false);
+    silenzio_icona_bloccato();
 
     etichetta_messaggio = lv_label_create(schermo);
     lv_obj_set_width(etichetta_messaggio, 370);
