@@ -616,6 +616,10 @@ static char punto_id_ascolta[33];
 static volatile uint32_t punto_rileggi_dal = 0;
 static char punto_rileggi_id[33];
 static volatile bool punto_ritentato = false;   // la prossima lettura del punto e' gia' il secondo tentativo
+// Aggiornami come aggiornamento vero (21/12/2026, Andrea): il tocco chiede prima il riepilogo al PC e legge quello che arriva.
+// `punto_aggiorna_dal` (0 = no): da quando si aspetta. Senza risposta entro PUNTO_RILEGGI_MS, o con un errore, si legge quello
+// sullo schermo. Nessuna radio in piu': e' la stessa richiesta "punto" che `ritocco` fa comunque a schermo acceso.
+static volatile uint32_t punto_aggiorna_dal = 0;
 
 // Spento o acceso un tasto (spento: piu' tenue e non risponde ai tocchi). Col blocco di LVGL preso.
 static void abilita(lv_obj_t *o, bool si)
@@ -634,12 +638,26 @@ static void aggiorna_tasti_voce_bloccato(void)
 
 static bool punto_ha_voce(void);   // dalla schermata dell'assistente, piu' sotto
 
+// L'attesa di Aggiornami finita senza il riepilogo nuovo (tempo scaduto o errore): si legge quello sullo schermo.
+static void punto_aggiorna_scaduto(void)
+{
+    if (!punto_aggiorna_dal) return;
+    punto_aggiorna_dal = 0;
+    if (punto_ha_voce()) punto_ascolta_richiesta = true;
+}
+
 static void tocco_ripeti(lv_event_t *e)
 {
     const int q = (int)(intptr_t)lv_event_get_user_data(e);
     if (q == QUALE_PUNTO) {
         if (!punto_ha_voce()) return;
-        punto_ascolta_richiesta = true;
+        if (in_linea_rete()) {   // prima il riepilogo nuovo, poi la voce (punto_ricevi)
+            punto_aggiorna_dal = adesso_ms() | 1;
+            punto_da_chiedere = true;
+            sveglia_compiti();
+        } else {
+            punto_ascolta_richiesta = true;   // senza collegamento: quello sullo schermo, il PC dira' se non c'e'
+        }
     } else {
         if (!ascoltabile) return;
         ascolta_richiesta = true;
@@ -1769,6 +1787,17 @@ static void punto_ricevi(const cJSON *r)
     }
     const bool pannello_aperto = !lv_obj_has_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
     bsp_display_unlock();
+    // Aggiornami (21/12/2026): il riepilogo appena arrivato, nuovo o uguale, si legge subito.
+    const uint32_t ad = punto_aggiorna_dal;
+    if (ad) {
+        punto_aggiorna_dal = 0;
+        if (adesso_ms() - ad < PUNTO_RILEGGI_MS && punto->id[0]) {
+            snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
+            snprintf(punto_annunciato, sizeof punto_annunciato, "%s", punto->id);   // non lo rilegge anche da solo
+            punto_ascolta_richiesta = true;
+            return;
+        }
+    }
     // Aggiornami andato a vuoto su un riepilogo vecchio (21/12/2026): col punto nuovo si rilegge, una volta.
     const uint32_t rd = punto_rileggi_dal;
     if (rd) {
@@ -2570,7 +2599,7 @@ static void dialogo(void *arg)
         else {
             if (strstr(r.json, "\"silenzioso\"")) silenzio_imposta(silenzio_prima, true);   // rete o ponte: l'icona torna com'era
             if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
-            else if (strstr(r.json, "\"punto\"")) punto_non_arrivato(ponte_esito_testo(e));
+            else if (strstr(r.json, "\"punto\"")) { punto_non_arrivato(ponte_esito_testo(e)); punto_aggiorna_scaduto(); }
         }
         if (forzata_qui) { rete_forza(false); wifi_per_aggiorna = false; }   // errore, rifiuto, gia' aggiornato: la wifi torna spenta
         memset(&r, 0, sizeof r);
@@ -3767,6 +3796,7 @@ static void ritocco(void *arg)
         // Schermata dell'assistente (29/11/2026): il punto quando serve (punto_da_chiedere) e ogni PUNTO_OGNI_MS a schermo acceso,
         // sbloccato e con la wifi; mai mentre la voce lavora (si riprova al giro dopo). Poi il "visto".
         const uint32_t t = adesso_ms();
+        { const uint32_t ad = punto_aggiorna_dal; if (ad && t - ad >= PUNTO_RILEGGI_MS) punto_aggiorna_scaduto(); }   // Aggiornami senza risposta
         const bool in_linea = sbloccato && memoria_abbinato() && in_linea_rete() && !voce_occupata;
         if (in_linea && !schermo_spento && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
             punto_da_chiedere = false;
