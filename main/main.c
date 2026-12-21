@@ -3577,9 +3577,13 @@ static void veglia(void *arg)
         // messaggio, un tocco che chiede qualcosa al PC (ponte_manda), la schermata Wifi, un aggiornamento e il controllo periodico.
         const bool veloce = acceso || (voce_occupata && !voce_in_attesa) || audio_in_uso || scarico_in_corso || a >= 0;
         processore_veloce(veloce);
-        // Sonno leggero (20/12/2026): mai mentre il processore va veloce, la wifi e' accesa, il Bluetooth e' collegato o
-        // annuncia, o il firmware nuovo e' ancora in prova. In attesa di una risposta con la wifi spenta si dorme fra una domanda e l'altra.
-        processore_sveglio(veloce || rete_fase() != RETE_SPENTA || telefono_attivo() || aggiorna_in_prova());
+        // Sonno leggero (20/12/2026): mai mentre il processore va veloce, la wifi e' accesa, un trasferimento col telefono e'
+        // in corso o il firmware nuovo e' ancora in prova. In attesa di una risposta con la wifi spenta si dorme fra una domanda
+        // e l'altra. Dal 21/12/2026 il Bluetooth collegato a riposo o in annuncio non lo vieta piu': con modem sleep e cristallo
+        // principale acceso nel sonno il controllore lascia il suo blocco fra un appuntamento e l'altro e si risveglia col suo
+        // timer (ESP-IDF v5.5, components/bt/controller/esp32c3/bt.c, valido anche per ESP32-S3; STATO.md, 21/12/2026).
+        telefono_ritmo(!acceso);
+        processore_sveglio(veloce || rete_fase() != RETE_SPENTA || telefono_occupato() || aggiorna_in_prova());
     }
 }
 

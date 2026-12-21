@@ -14,8 +14,12 @@
 bool telefono_avvia(void (*avviso)(const char *testo));
 // true se il telefono e' collegato, abbinato, cifrato e in ascolto: le buste possono passare di li'.
 bool telefono_pronto(void);
-// true se il Bluetooth e' collegato o annuncia (non a riposo): main.c allora non fa dormire il chip.
-bool telefono_attivo(void);
+// true durante un trasferimento col telefono (invio fino alla conferma, o un messaggio che sta arrivando): main.c allora non
+// fa dormire il chip. Collegamento a riposo e annuncio non lo vietano piu' (21/12/2026): il controllore dorme e si sveglia da solo.
+bool telefono_occupato(void);
+// Ritmo del collegamento (21/12/2026): con schermo_spento e senza trasferimenti da qualche secondo chiede al telefono un
+// intervallo largo, se no torna a quello di prima. Da un compito solo (main.c, veglia), a ogni giro.
+void telefono_ritmo(bool schermo_spento);
 // Bluetooth a riposo (19/12/2026, batteria): con true smette di annunciarsi e chiude il collegamento col telefono, con false si
 // riannuncia (il telefono abbinato si ricollega da solo). La pila resta avviata. Da un compito solo (main.c, ritocco), anche
 // prima di telefono_avvia (vale dal suo avvio). false se non si puo' adesso (uno scambio col telefono in corso): si richiama dopo.

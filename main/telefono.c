@@ -5,6 +5,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
@@ -77,9 +78,18 @@ static void avvia_annuncio(void);
 // Bluetooth a riposo (19/12/2026, batteria): niente annuncio e nessun collegamento, ma la pila resta avviata (riavviarla chiede
 // memoria interna che spesso non c'e', vedi telefono_avvia). `sincro`: la pila e' pronta a ricevere comandi (sincronizzato).
 static volatile bool a_riposo = false, sincro = false;
+// telefono_manda sta mandando o aspetta la conferma del telefono (un solo scambio alla volta).
+static volatile bool invio = false;
 
 bool telefono_pronto(void) { return avviato && conn != BLE_HS_CONN_HANDLE_NONE && sicuro && iscritto; }
-bool telefono_attivo(void) { return avviato && (conn != BLE_HS_CONN_HANDLE_NONE || !a_riposo); }
+bool telefono_occupato(void)
+{
+    if (!avviato || !blocco) return false;
+    xSemaphoreTake(blocco, portMAX_DELAY);
+    const bool si = invio || arrivo.attivo;
+    xSemaphoreGive(blocco);
+    return si;
+}
 const char *telefono_stato(void) { return stato; }
 // Cosa manca quando il telefono e' collegato ma non pronto: senza, l'errore diceva "non collegato" anche col telefono li'.
 const char *telefono_mancante(void) {
@@ -259,11 +269,13 @@ int telefono_manda(const char *base, const char *gettone, const uint8_t *busta, 
     xSemaphoreGive(blocco);
 
     int esito;
+    invio = true;   // fino alla conferma il chip non dorme (telefono_occupato); poi si aspetta la risposta dormendo
     if (!manda_messaggio(testa, n, busta, lung)) {
         esito = TELEFONO_NON_CONSEGNATO;
     } else {
         EventBits_t b = xEventGroupWaitBits(eventi, BIT_CONFERMA | BIT_PERSO, pdFALSE, pdFALSE,
                                             pdMS_TO_TICKS(ATTESA_CONFERMA_MS + lung / 5));
+        invio = false;
         if (!(b & BIT_CONFERMA)) {
             esito = TELEFONO_NON_CONSEGNATO;
         } else {
@@ -274,6 +286,7 @@ int telefono_manda(const char *base, const char *gettone, const uint8_t *busta, 
             else { *letti = arrivo.corpo; esito = arrivo.stato; }
         }
     }
+    invio = false;
     // Da qui un pacchetto in ritardo non scrive piu' nel buffer di chi ha chiamato.
     xSemaphoreTake(blocco, portMAX_DELAY);
     arrivo.buf = NULL;
@@ -281,6 +294,63 @@ int telefono_manda(const char *base, const char *gettone, const uint8_t *busta, 
     arrivo.attivo = false;
     xSemaphoreGive(blocco);
     return esito;
+}
+
+// ---- ritmo del collegamento ----------------------------------------------------------------------
+
+// Ritmo largo (21/12/2026, batteria): a schermo spento e senza scambi da RITMO_QUIETE_MS l'orologio chiede al telefono un
+// intervallo di 180-240 ms con latenza 4 (puo' saltare 4 appuntamenti di fila se non ha niente da dire: risponde entro
+// 1,2 s) invece di quello scelto dal telefono (l'app chiede la priorita' alta, circa 15 ms). Regola Bluetooth: timeout di
+// supervisione > (1 + latenza) x intervallo massimo x 2 = 2,4 s; qui 6 s (anche dentro le regole Apple: 2-6 s, intervallo x
+// (latenza + 1) <= 2 s). A schermo acceso o a uno scambio si torna ai valori di prima. Se il telefono rifiuta resta il
+// suo ritmo e lo dice il registro di bordo; si riprova solo dopo il prossimo schermo acceso o scambio (niente tira e molla).
+#define RITMO_QUIETE_MS 5000
+static const struct ble_gap_upd_params ritmo_largo = {
+    .itvl_min = 144,               // unita' da 1,25 ms: 180 ms
+    .itvl_max = 192,               // 240 ms
+    .latency = 4,
+    .supervision_timeout = 600,    // unita' da 10 ms: 6 s
+};
+static struct ble_gap_upd_params ritmo_stretto;   // quello che c'era prima di allargare (ble_gap_conn_find)
+static volatile uint32_t collegamenti;            // cresce a ogni collegamento: lo stato qui sotto vale per uno solo
+static volatile bool largo;                       // largo chiesto e non rifiutato
+static volatile bool chiesto_largo;               // l'ultima richiesta fatta (per leggere un rifiuto)
+static bool largo_tentato;                        // gia' chiesto in questa quiete (solo veglia)
+
+static uint32_t ora_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
+
+void telefono_ritmo(bool schermo_spento)
+{
+    static uint32_t visto = 0, quiete_dal = 0, riprova_dal = 0;
+    const uint16_t c = conn;
+    const uint32_t ora = ora_ms();
+    if (!avviato || c == BLE_HS_CONN_HANDLE_NONE || !sicuro) { quiete_dal = ora; return; }
+    if (visto != collegamenti) { visto = collegamenti; largo = largo_tentato = false; quiete_dal = ora; }
+    if (!schermo_spento || telefono_occupato()) quiete_dal = ora;
+    const bool vuole_largo = ora - quiete_dal >= RITMO_QUIETE_MS;
+    struct ble_gap_conn_desc d;
+    if (vuole_largo && !largo_tentato) {
+        if (ble_gap_conn_find(c, &d) != 0) return;
+        if (d.conn_itvl >= ritmo_largo.itvl_min) { largo_tentato = true; return; }   // gia' lento di suo: niente da chiedere
+        ritmo_stretto = (struct ble_gap_upd_params){ .itvl_min = d.conn_itvl, .itvl_max = d.conn_itvl,
+                                                     .latency = d.conn_latency, .supervision_timeout = d.supervision_timeout };
+        chiesto_largo = true;
+        const int rc = ble_gap_update_params(c, &ritmo_largo);
+        if (rc == BLE_HS_EALREADY) return;   // un aggiornamento e' gia' in corso: si riprova al giro dopo
+        largo_tentato = true;
+        largo = rc == 0;
+        if (rc == 0) ESP_LOGI(TAG, "ritmo largo chiesto (era %u x 1,25 ms, latenza %u)", d.conn_itvl, d.conn_latency);
+        else ESP_LOGW(TAG, "ritmo largo non chiesto: %d", rc);
+    } else if (!vuole_largo) {
+        largo_tentato = false;
+        if (!largo || ora - riprova_dal < RITMO_QUIETE_MS) return;
+        chiesto_largo = false;
+        const int rc = ble_gap_update_params(c, &ritmo_stretto);
+        if (rc == BLE_HS_EALREADY) return;
+        riprova_dal = ora;   // se il telefono rifiuta (evento CONN_UPDATE) si riprova fra RITMO_QUIETE_MS, non a ogni giro
+        if (rc == 0) { largo = false; ESP_LOGI(TAG, "ritmo stretto chiesto (%u x 1,25 ms)", ritmo_stretto.itvl_min); }
+        else ESP_LOGW(TAG, "ritmo stretto non chiesto: %d", rc);
+    }
 }
 
 // ---- collegamento e abbinamento ------------------------------------------------------------------
@@ -291,6 +361,7 @@ static int evento(struct ble_gap_event *ev, void *arg)
     switch (ev->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (ev->connect.status != 0) { avvia_annuncio(); break; }
+        collegamenti++;
         conn = ev->connect.conn_handle;
         sicuro = iscritto = false;
         stato = "collegato, abbinamento in corso";
@@ -304,6 +375,11 @@ static int evento(struct ble_gap_event *ev, void *arg)
         sicuro = iscritto = false;
         stato = a_riposo ? "a riposo" : "in attesa del telefono";
         ESP_LOGI(TAG, "telefono scollegato (%d)", ev->disconnect.reason);
+        // Un messaggio rimasto a meta' non si completa piu' (il prossimo riparte da PRIMO): senza, `attivo` restava vero e
+        // telefono_riposo rifiutava per sempre, Bluetooth in annuncio e chip sveglio (21/12/2026).
+        xSemaphoreTake(blocco, portMAX_DELAY);
+        arrivo.attivo = false;
+        xSemaphoreGive(blocco);
         xEventGroupSetBits(eventi, BIT_PERSO);
         avvia_annuncio();
         break;
@@ -323,6 +399,16 @@ static int evento(struct ble_gap_event *ev, void *arg)
         break;
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "MTU %u", ev->mtu.value);
+        break;
+    case BLE_GAP_EVENT_CONN_UPDATE:
+        // Chiesto da qui (telefono_ritmo) o dal telefono. Un rifiuto non fa danni: resta il ritmo di prima.
+        if (ev->conn_update.status != 0) {
+            ESP_LOGW(TAG, "ritmo %s rifiutato dal telefono: %d", chiesto_largo ? "largo" : "stretto", ev->conn_update.status);
+            largo = !chiesto_largo;
+        } else if (ble_gap_conn_find(ev->conn_update.conn_handle, &d) == 0) {
+            largo = ritmo_stretto.itvl_min != 0 && d.conn_itvl >= ritmo_largo.itvl_min;   // senza valori di prima non si torna indietro
+            ESP_LOGI(TAG, "ritmo: %u x 1,25 ms, latenza %u, timeout %u0 ms", d.conn_itvl, d.conn_latency, d.supervision_timeout);
+        }
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING:
         // Il telefono ha perso l'abbinamento (app reinstallata): si dimentica il vecchio e si rifa' da solo.
