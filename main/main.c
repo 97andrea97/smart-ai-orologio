@@ -236,6 +236,14 @@ typedef struct { char json[160]; } richiesta_t;
 
 static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
+// Programma nuovo in prova (21/12/2026): tiene wifi, processore e niente Bluetooth solo nei primi PROVA_WIFI_MS dall'avvio.
+// Prima li teneva senza limite finche' il PC non rispondeva: senza rete la wifi cercava per ore (l'icona con la wifi spenta).
+// Dopo, la conferma arriva col primo scambio normale (wifi o telefono); se si riavvia prima, torna il programma precedente.
+#define PROVA_WIFI_MS (10 * 60 * 1000)
+static bool prova_tiene(void) { return aggiorna_in_prova() && adesso_ms() < PROVA_WIFI_MS; }
+// L'Aggiorna di dialogo ha acceso la wifi spenta dalle Impostazioni (rete_forza): per wifi_motivo.
+static volatile bool wifi_per_aggiorna = false;
+
 // Vero mentre l'orologio lavora per la voce (BOOT premuto, invio, attesa della risposta, scaricamento, ascolto): la
 // telemetria (telemetria.c) aspetta che finisca, cosi' non apre connessioni mentre servono memoria e tempo ai microfoni e
 // all'altoparlante. Lo scrive solo il compito della voce (parla).
@@ -2523,8 +2531,10 @@ static void dialogo(void *arg)
         if (strstr(r.json, "\"aggiorna\"") && !telefono_pronto() && !rete_attiva()) {
             messaggio("Accendo la wifi per l'aggiornamento...");
             forzata_qui = true;
+            wifi_per_aggiorna = true;
             if (!rete_forza(true) || !rete_attendi(45000)) {
                 rete_forza(false);
+                wifi_per_aggiorna = false;
                 errore_msg("aggiorna", "Wifi non collegata: aggiornamento non partito"); vibra(250);
                 memset(&r, 0, sizeof r);
                 memset(con, 0, sizeof con);
@@ -2542,7 +2552,7 @@ static void dialogo(void *arg)
             if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
             else if (strstr(r.json, "\"punto\"")) punto_non_arrivato(ponte_esito_testo(e));
         }
-        if (forzata_qui) rete_forza(false);   // errore, rifiuto, gia' aggiornato, risposta illeggibile: la wifi torna spenta
+        if (forzata_qui) { rete_forza(false); wifi_per_aggiorna = false; }   // errore, rifiuto, gia' aggiornato: la wifi torna spenta
         memset(&r, 0, sizeof r);
         memset(con, 0, sizeof con);
         memset(risposta, 0, PUNTO_CAP);
@@ -3607,7 +3617,7 @@ static void veglia(void *arg)
         // principale acceso nel sonno il controllore lascia il suo blocco fra un appuntamento e l'altro e si risveglia col suo
         // timer (ESP-IDF v5.5, components/bt/controller/esp32c3/bt.c, valido anche per ESP32-S3; STATO.md, 21/12/2026).
         telefono_ritmo(!acceso);
-        processore_sveglio(veloce || rete_fase() != RETE_SPENTA || telefono_occupato() || aggiorna_in_prova());
+        processore_sveglio(veloce || rete_fase() != RETE_SPENTA || telefono_occupato() || prova_tiene());
     }
 }
 
@@ -3768,7 +3778,7 @@ static void ritocco(void *arg)
         // 13/12/2026: con d0341de all'avvio mancavano 12 KB interni e il Bluetooth restava spento fino al riavvio. Prima di ogni
         // tentativo si chiude la connessione sicura col ponte (tiene memoria interna); se si ritira si riprova ogni minuto,
         // fino a TELEFONO_TENTATIVI volte, mai mentre la voce lavora.
-        if (!telefono_tentato && giro >= 2 && giro >= telefono_prossimo && !aggiorna_in_prova() && !voce_occupata) {
+        if (!telefono_tentato && giro >= 2 && giro >= telefono_prossimo && !prova_tiene() && !voce_occupata) {
             ponte_chiudi();
             memoria_fase("prima del Bluetooth");
             const bool ok = telefono_avvia(messaggio);
@@ -3792,8 +3802,19 @@ static void ritocco(void *arg)
         // solo non la tiene piu' accesa (prima dal 02/12/2026; In ascolto la teneva sempre accesa): un tocco che chiede qualcosa
         // al PC la riaccende (ponte_manda). Col telefono collegato (07/12/2026) i messaggi passano di li'. Wifi spenta dalle
         // Impostazioni (08/12/2026): sempre a riposo, salvo aggiornamento, schermata Wifi e programma in prova.
-        const bool tenere = scarico_in_corso || wifi_schermo_aperto() || aggiorna_in_prova();
+        // 21/12/2026: il programma in prova tiene la wifi solo per PROVA_WIFI_MS (prova_tiene), non piu' senza limite.
+        const bool prova = prova_tiene();
+        const bool tenere = scarico_in_corso || wifi_schermo_aperto() || prova;
         const bool voce_vuole_wifi = voce_occupata && !(voce_in_attesa && schermo_spento);
+        // Perche' la radio e' accesa, per la barra in alto (21/12/2026). Ultima la causa piu' generica.
+        wifi_motivo = scarico_in_corso || wifi_per_aggiorna ? "aggiorna"
+                    : wifi_schermo_aperto() ? "reti"
+                    : prova ? "prova"
+                    : voce_vuole_wifi ? "voce"
+                    : controllo_wifi ? "controllo"
+                    : !memoria_abbinato() ? "abbinamento"
+                    : uxQueueMessagesWaiting(richieste) > 0 ? "messaggio"
+                    : rete_attiva() ? "accesa" : "spegne";
         if (!tenere && (telefono_pronto() || !rete_attiva())) {
             rete_dormi();
         } else if (!tenere && !voce_vuole_wifi && !controllo_wifi && ascolto_s < 0 && uxQueueMessagesWaiting(richieste) == 0) {
@@ -3802,7 +3823,7 @@ static void ritocco(void *arg)
             rete_sveglia();
         }
         const bool a_riposo = schermo_spento && !voce_occupata && !scarico_in_corso && !controllo_dal && !in_controllo()
-                              && !aggiorna_in_prova() && !wifi_schermo_aperto() && !telefono_pronto()
+                              && !prova && !wifi_schermo_aperto() && !telefono_pronto()
                               && rete_fase() == RETE_SPENTA && t - spento_dal_ms >= TELEFONO_RIPOSO_DOPO_MS;
         if (a_riposo && !svegliato) {
             svegliato = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(RITOCCO_SPENTO_MS)) != 0;
