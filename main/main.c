@@ -123,14 +123,25 @@ static volatile bool in_impostazioni = false;
 // Il tasto che apre le Impostazioni (29/11/2026): in alto a sinistra, piccolo, con l'icona della rotella
 // (LV_SYMBOL_SETTINGS dei caratteri Montserrat di LVGL) al posto della scritta in mezzo alla lista. Solo da sbloccato.
 static lv_obj_t *tasto_ingranaggio = NULL;
-// Tasto veloce della voce, accanto alla rotella (03/12/2026): qui in alto perche' aggiorna_bloccato lo usa prima di tocco_silenzio.
-static lv_obj_t *tasto_silenzio = NULL, *icona_silenzio = NULL;
-// Ripeti, Pausa, Velocizza (29/11/2026): sempre sotto il messaggio, nella schermata dell'assistente e nel pannello della risposta.
-// `leggendo`: una lettura e' in corso (scarico o suono), lo scrive `parla`; `pausa_dal`: da quando e' in pausa (0 = no);
-// `velocita`: indice in VELOCITA_PC, salvato in NVS, vale dalla prossima lettura.
+// Silenzioso (03/12/2026): dal 21/12/2026 e' una voce delle Impostazioni (tasto_silenzio_testo), non piu' un'icona in alto,
+// perche' l'altoparlante in alto ora ferma la lettura. Qui perche' aggiorna_bloccato e disegna_impostazioni lo usano prima.
+static lv_obj_t *tasto_silenzio_testo = NULL;
+// Fila in alto (21/12/2026), sulla riga dell'ora spostata a sinistra: Aggiornami (freccia), Ferma (altoparlante) e rotella.
+// Solo da sbloccato e abbinato, fuori dalle Impostazioni.
+static lv_obj_t *tasto_aggiorna = NULL, *tasto_ferma = NULL;
+// Posti sulla riga dell'ora (schermo 410 px, bordi arrotondati): ora da x 30 (circa 130 px), tasti da 56 px con 14 px fra
+// l'uno e l'altro e 38 px dal bordo destro.
+#define ORA_SINISTRA_X 30
+#define FILA_ALTA_X0   176
+#define FILA_ALTA_PASSO 70
+// Perche' la radio wifi e' accesa (21/12/2026): lo scrive `ritocco` accanto alla decisione, la barra in alto lo mostra
+// ("wifi: aggiorna"). NULL quando non c'e' un motivo da dire.
+static const char *volatile wifi_motivo = NULL;
+// `leggendo`: una lettura e' in corso (scarico o suono), lo scrive `parla`;
+// `velocita`: indice in VELOCITA_PC, salvato in NVS, vale dalla prossima lettura (si sceglie nelle Impostazioni).
 static volatile bool leggendo = false;
-static volatile uint32_t pausa_dal = 0;
 static volatile int velocita = 0;
+static lv_obj_t *tasto_velocita_testo = NULL;
 static size_t schermo_base = 0;             // lunghezza del testo della risposta, senza le righe sulla voce aggiunte dopo
 // Schermata dell'assistente (29/11/2026, piu' sotto): il punto va richiesto (lo fa `ritocco`) quando si sblocca, quando lo schermo
 // si riaccende, dopo la risposta a un messaggio. Lo alzano piu' compiti: volatile.
@@ -283,7 +294,12 @@ static void aggiorna_bloccato(void)
                   : rete_fase() == RETE_IN_COLLEGAMENTO ? "" : "scollegato";
     char batt[16] = "--%";
     if (batt_percento >= 0) snprintf(batt, sizeof batt, "%d%%%s", batt_percento, batt_in_carica ? "+" : "");
-    lv_label_set_text_fmt(etichetta_stato, "%s   %s", batt, r);
+    // 21/12/2026: con la radio wifi accesa si dice anche perche' (wifi_motivo, scritto da `ritocco`).
+    const rete_fase_t f = rete_fase();
+    const char *m = wifi_motivo;
+    if ((f == RETE_IN_COLLEGAMENTO || f == RETE_COLLEGATA) && m)
+        lv_label_set_text_fmt(etichetta_stato, "%s   %s  wifi: %s", batt, r, m);
+    else lv_label_set_text_fmt(etichetta_stato, "%s   %s", batt, r);
     bool bassa = batt_percento >= 0 && batt_percento <= BATTERIA_BASSA_PERCENTO && !batt_in_carica;
     lv_obj_set_style_text_color(etichetta_stato, lv_color_hex(bassa ? COLORE_BATT_BASSA : COLORE_STATO), 0);
     time_t adesso = time(NULL);
@@ -305,8 +321,17 @@ static void aggiorna_bloccato(void)
     if (!(abbinato && sbloccato)) in_impostazioni = false;   // bloccato: le Impostazioni si chiudono con lo schermo
     if (assistente) visibile(assistente, abbinato && sbloccato && !in_impostazioni);
     if (impostazioni) visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
-    if (tasto_ingranaggio) visibile(tasto_ingranaggio, abbinato && sbloccato && !in_impostazioni);   // dentro c'e' Indietro
-    if (tasto_silenzio) visibile(tasto_silenzio, abbinato && sbloccato && !in_impostazioni);         // come la rotella
+    // Fila in alto (21/12/2026): con i tre tasti l'ora va a sinistra, sulla stessa riga; senza, torna in mezzo.
+    const bool fila_alta = abbinato && sbloccato && !in_impostazioni;
+    if (tasto_ingranaggio) visibile(tasto_ingranaggio, fila_alta);   // dentro c'e' Indietro
+    if (tasto_aggiorna) visibile(tasto_aggiorna, fila_alta);
+    if (tasto_ferma) visibile(tasto_ferma, fila_alta);
+    static int ora_a_sinistra = -1;   // si sposta solo quando cambia: niente ridisegni inutili
+    if (ora_a_sinistra != (int)fila_alta) {
+        ora_a_sinistra = fila_alta;
+        if (fila_alta) lv_obj_align(etichetta_ora, LV_ALIGN_TOP_LEFT, ORA_SINISTRA_X, 32);
+        else lv_obj_align(etichetta_ora, LV_ALIGN_TOP_MID, 0, 32);
+    }
     if (griglia) visibile(griglia, abbinato && !sbloccato);   // il gesto serve solo da bloccato (e da abbinato)
     if (pannello_voce && !(abbinato && sbloccato)) visibile(pannello_voce, false);
 }
@@ -562,20 +587,17 @@ static void tocco_volume(lv_event_t *e)
     if (modalita != MODALITA_SILENZIOSO) prova_volume_richiesta = true;
 }
 
-// ---- Ripeti, Pausa, Velocizza (29/11/2026) ---------------------------------------------------------------------
-// Due file uguali di tre tasti: sotto il punto della schermata dell'assistente (QUALE_PUNTO) e sotto la risposta nel pannello
-// della voce (QUALE_RISPOSTA). Ripeti legge da capo, anche da fermo; se sta leggendo ferma la lettura e ne chiede una nuova
-// (la voce si riscarica: il suono letto non resta in memoria). Pausa ferma e riprende la lettura in corso senza riscaricare
-// (voce_in_pausa, voce.c); da fermo e' spento. Velocizza passa a giro per VELOCITA_PC e la scritta dice la velocita'.
-// Alti 52 px (almeno 44: un dito). Le callback girano nel compito di LVGL col blocco preso.
+// ---- Ripeti e Ferma (29/11/2026, rifatti il 21/12/2026) --------------------------------------------------------
+// Due coppie: per il punto (QUALE_PUNTO) la freccia e l'altoparlante della fila in alto, sulla riga dell'ora; per la risposta
+// (QUALE_RISPOSTA) gli stessi due tasti in fondo al pannello della voce. La freccia legge da capo, anche da fermo; se sta
+// leggendo ferma la lettura e ne chiede una nuova (la voce si riscarica). L'altoparlante ferma e basta, senza ripresa: per
+// riascoltare si tocca la freccia; da fermo e' spento. La velocita' si sceglie nelle Impostazioni.
+// Alti almeno 44 px (un dito). Le callback girano nel compito di LVGL col blocco preso.
 #define QUALE_PUNTO    0
 #define QUALE_RISPOSTA 1
-// Pausa piu' lunga di cosi': la lettura si chiude (l'altoparlante resta acceso e la voce occupata finche' dura). Assoluto e
-// cautela nostra: il tempo di rispondere a qualcuno e tornare.
-#define PAUSA_MAX_MS (2 * 60 * 1000)
 static const char *const VELOCITA_PC[VELOCITA_N] = { "1", "1.25", "1.5", "2" };          // il campo "v" di voce_audio
 static const char *const VELOCITA_SCRITTA[VELOCITA_N] = { "1x", "1,25x", "1,5x", "2x" };
-typedef struct { lv_obj_t *ripeti, *pausa, *pausa_testo, *veloce_testo; } tasti_voce_t;
+typedef struct { lv_obj_t *ripeti, *ferma; } tasti_voce_t;
 static tasti_voce_t tasti_voce[2];
 static volatile bool punto_ascolta_richiesta = false;   // la voce del punto, chiesta a `parla`
 static char punto_id_ascolta[33];
@@ -588,16 +610,11 @@ static void abilita(lv_obj_t *o, bool si)
     else lv_obj_add_state(o, LV_STATE_DISABLED);
 }
 
-// Le scritte e gli stati delle due file, da leggendo, voce_in_pausa e velocita. Col blocco di LVGL preso.
+// Gli stati dei tasti, da leggendo e velocita. Col blocco di LVGL preso.
 static void aggiorna_tasti_voce_bloccato(void)
 {
-    for (int q = 0; q < 2; q++) {
-        tasti_voce_t *t = &tasti_voce[q];
-        if (!t->pausa) continue;
-        abilita(t->pausa, leggendo);
-        lv_label_set_text(t->pausa_testo, leggendo && voce_in_pausa ? "Riprendi" : "Pausa");
-        lv_label_set_text(t->veloce_testo, VELOCITA_SCRITTA[velocita]);
-    }
+    for (int q = 0; q < 2; q++) abilita(tasti_voce[q].ferma, leggendo);
+    if (tasto_velocita_testo) lv_label_set_text_fmt(tasto_velocita_testo, "Velocita' lettura: %s", VELOCITA_SCRITTA[velocita]);
 }
 
 static bool punto_ha_voce(void);   // dalla schermata dell'assistente, piu' sotto
@@ -613,17 +630,16 @@ static void tocco_ripeti(lv_event_t *e)
         ascolta_richiesta = true;
     }
     vibra(30);
-    if (leggendo) { voce_in_pausa = false; pausa_dal = 0; ferma_ascolto = true; }   // da capo: la lettura in corso si chiude
+    if (leggendo) ferma_ascolto = true;   // da capo: la lettura in corso si chiude
 }
 
-static void tocco_pausa(lv_event_t *e)
+// L'altoparlante: ferma la lettura in corso, senza ripresa (21/12/2026, al posto di Pausa).
+static void tocco_ferma(lv_event_t *e)
 {
     (void)e;
     if (!leggendo) return;
-    voce_in_pausa = !voce_in_pausa;
-    pausa_dal = voce_in_pausa ? (adesso_ms() | 1) : 0;
+    ferma_ascolto = true;
     vibra(30);
-    aggiorna_tasti_voce_bloccato();
 }
 
 static void tocco_velocita(lv_event_t *e)
@@ -660,8 +676,8 @@ static lv_obj_t *tasto_voce(lv_obj_t *genitore, const char *testo, lv_event_cb_t
     return tasto_voce_w(genitore, testo, 118, false, cb, q, scritta);
 }
 
-// Una fila dei tre tasti in `genitore` (una colonna flex). Col blocco di LVGL preso.
-// Nella schermata principale (QUALE_PUNTO) il primo tasto e' Aggiornami (app 194 e 202), in oro pieno come nell'app.
+// La fila della risposta in `genitore` (una colonna flex): freccia e altoparlante, come in alto. Col blocco di LVGL preso.
+// La fila del punto non sta piu' qui: e' sulla riga dell'ora (disegna, 21/12/2026).
 static void crea_tasti_voce(lv_obj_t *genitore, int q)
 {
     tasti_voce_t *t = &tasti_voce[q];
@@ -669,28 +685,42 @@ static void crea_tasti_voce(lv_obj_t *genitore, int q)
     lv_obj_remove_style_all(fila);
     lv_obj_set_size(fila, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(fila, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(fila, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(fila, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(fila, 40, 0);   // lontani abbastanza da non toccare quello accanto
     lv_obj_remove_flag(fila, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(fila, LV_OBJ_FLAG_SCROLLABLE);
-    if (q == QUALE_PUNTO) {
-        t->ripeti = tasto_voce_w(fila, "Aggiornami", 142, true, tocco_ripeti, q, NULL);
-        t->pausa = tasto_voce_w(fila, "Pausa", 112, false, tocco_pausa, q, &t->pausa_testo);
-        tasto_voce_w(fila, VELOCITA_SCRITTA[velocita], 86, false, tocco_velocita, q, &t->veloce_testo);
-    } else {
-        t->ripeti = tasto_voce_w(fila, "Ripeti", 118, true, tocco_ripeti, q, NULL);
-        t->pausa = tasto_voce_w(fila, "Pausa", 118, false, tocco_pausa, q, &t->pausa_testo);
-        tasto_voce_w(fila, VELOCITA_SCRITTA[velocita], 100, false, tocco_velocita, q, &t->veloce_testo);
-    }
+    t->ripeti = tasto_voce_w(fila, LV_SYMBOL_REFRESH, 96, true, tocco_ripeti, q, NULL);
+    t->ferma = tasto_voce_w(fila, LV_SYMBOL_VOLUME_MAX, 96, false, tocco_ferma, q, NULL);
     abilita(t->ripeti, false);
-    abilita(t->pausa, false);
+    abilita(t->ferma, false);
 }
 
-// Inizio e fine di una lettura (dal compito `parla`): i tasti cambiano stato, la pausa si azzera.
+// Un tasto rotondo della fila in alto, con un'icona dei caratteri Montserrat di LVGL. Col blocco di LVGL preso.
+static lv_obj_t *tasto_alto(lv_obj_t *schermo, int x, const char *icona, bool oro, lv_event_cb_t cb, int q)
+{
+    lv_obj_t *b = lv_button_create(schermo);
+    lv_obj_set_size(b, 56, 46);
+    lv_obj_align(b, LV_ALIGN_TOP_LEFT, x, 38);
+    lv_obj_set_style_radius(b, 23, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(oro ? COLORE_ORO : COLORE_TASTO), 0);
+    lv_obj_set_style_border_width(b, oro ? 0 : 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(COLORE_BORDO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)q);
+    lv_obj_t *s = lv_label_create(b);
+    lv_label_set_text(s, icona);
+    lv_obj_set_style_text_font(s, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(oro ? COLORE_SU_ORO : COLORE_TESTO), 0);
+    lv_obj_center(s);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);   // la mostra aggiorna_bloccato, da sbloccato
+    return b;
+}
+
+// Inizio e fine di una lettura (dal compito `parla`): i tasti cambiano stato.
 static void lettura(bool inizio)
 {
     leggendo = inizio;
-    voce_in_pausa = false;
-    pausa_dal = 0;
     bsp_display_lock(0);
     aggiorna_tasti_voce_bloccato();
     bsp_display_unlock();
@@ -1202,12 +1232,11 @@ static volatile bool voce_silenziata = false;
 static volatile bool silenzio_attesa = false;   // un tocco e' partito e la sua risposta non e' arrivata: un `sil` piu' vecchio non conta
 static volatile bool silenzio_prima = false;    // lo stato di prima del tocco, a cui si torna in errore
 
-// L'icona dallo stato. Col blocco di LVGL preso.
+// La scritta dallo stato (dal 21/12/2026 una voce delle Impostazioni, non piu' un'icona). Col blocco di LVGL preso.
 static void silenzio_icona_bloccato(void)
 {
-    if (!icona_silenzio) return;
-    lv_label_set_text(icona_silenzio, voce_silenziata ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
-    lv_obj_set_style_text_color(icona_silenzio, lv_color_hex(voce_silenziata ? COLORE_TENUE : COLORE_ORO), 0);
+    if (!tasto_silenzio_testo) return;
+    lv_label_set_text(tasto_silenzio_testo, voce_silenziata ? "Voce AI: silenziosa" : "Voce AI: attiva");
 }
 
 // Dal dialogo (blocco di LVGL non preso): nuovo stato e icona; `chiudi_attesa` chiude l'attesa del tocco.
@@ -1239,7 +1268,7 @@ static void tocco_silenzio(lv_event_t *e)
     }
     voce_silenziata = nuovo;
     // 13/12/2026: zittire ferma anche la lettura in corso, come Ripeti.
-    if (nuovo && leggendo) { voce_in_pausa = false; pausa_dal = 0; ferma_ascolto = true; }
+    if (nuovo && leggendo) ferma_ascolto = true;
     silenzio_icona_bloccato();
     vibra(30);
 }
@@ -2104,6 +2133,11 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     tasto_impostazione(impostazioni, testo, tocco_modalita, &tasto_modalita_testo);
     scrivi_volume(testo, sizeof testo, livello_volume);
     tasto_impostazione(impostazioni, testo, tocco_volume, &tasto_volume_testo);
+    // Velocita' di lettura e Silenzioso (21/12/2026): prima erano tasti accanto al punto e in alto.
+    snprintf(testo, sizeof testo, "Velocita' lettura: %s", VELOCITA_SCRITTA[velocita]);
+    tasto_impostazione(impostazioni, testo, tocco_velocita, &tasto_velocita_testo);
+    tasto_impostazione(impostazioni, "Voce AI: attiva", tocco_silenzio, &tasto_silenzio_testo);
+    silenzio_icona_bloccato();
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
     // Quinto senza Risponde, sesto con: cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330, il sesto si raggiunge scorrendo.
@@ -2131,7 +2165,7 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
     disegna_box_richieste(assistente);          // le approvazioni in cima (29/11/2026)
-    crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio (29/11/2026)
+    // Aggiornami, Ferma e la rotella stanno sulla riga dell'ora dal 21/12/2026 (disegna).
     // Il tasto Risponde (Claude | Locale) stava qui fino al 03/12/2026: ora e' nelle Impostazioni (disegna_impostazioni).
     // Il tasto Impostazioni non sta piu' nella lista: e' la rotella in alto a sinistra (tasto_ingranaggio, 29/11/2026).
     sezioni = lv_obj_create(assistente);
@@ -2164,41 +2198,16 @@ static void disegna(void)
     lv_label_set_text(etichetta_ora, "--:--");
     lv_obj_align(etichetta_ora, LV_ALIGN_TOP_MID, 0, 32);
 
-    // In alto a sinistra: la rotella delle Impostazioni (29/11/2026), alta come il tasto Wifi a destra e stretta (solo
-    // l'icona). Nascosta finche' l'orologio non e' sbloccato (aggiorna_bloccato).
-    tasto_ingranaggio = lv_button_create(schermo);
-    lv_obj_set_size(tasto_ingranaggio, 56, 46);
-    lv_obj_align(tasto_ingranaggio, LV_ALIGN_TOP_LEFT, 10, 38);
-    lv_obj_set_style_radius(tasto_ingranaggio, 23, 0);
-    lv_obj_set_style_bg_color(tasto_ingranaggio, lv_color_hex(COLORE_TASTO), 0);
-    lv_obj_set_style_border_width(tasto_ingranaggio, 1, 0);
-    lv_obj_set_style_border_color(tasto_ingranaggio, lv_color_hex(COLORE_BORDO), 0);
-    lv_obj_set_style_shadow_width(tasto_ingranaggio, 0, 0);
-    lv_obj_add_event_cb(tasto_ingranaggio, tocco_impostazioni, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ingranaggio = lv_label_create(tasto_ingranaggio);
-    lv_label_set_text(ingranaggio, LV_SYMBOL_SETTINGS);
-    lv_obj_set_style_text_font(ingranaggio, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(ingranaggio, lv_color_hex(COLORE_TESTO), 0);
-    lv_obj_center(ingranaggio);
-    lv_obj_add_flag(tasto_ingranaggio, LV_OBJ_FLAG_HIDDEN);
-
-    // Tasto veloce della voce (03/12/2026): subito a destra della rotella, alto come lei, largo 50 px (l'area di tocco e' tutto il
-    // tasto: 50 x 46, sopra i 44 px). Sta fra la rotella (x 10-66) e l'ora (da circa x 140) senza coprire niente. Altoparlante con
-    // l'onda quando la voce c'e', barrato quando e' silenziata. Nascosto come la rotella (aggiorna_bloccato).
-    tasto_silenzio = lv_button_create(schermo);
-    lv_obj_set_size(tasto_silenzio, 50, 46);
-    lv_obj_align(tasto_silenzio, LV_ALIGN_TOP_LEFT, 72, 38);
-    lv_obj_set_style_radius(tasto_silenzio, 23, 0);
-    lv_obj_set_style_bg_color(tasto_silenzio, lv_color_hex(COLORE_TASTO), 0);
-    lv_obj_set_style_border_width(tasto_silenzio, 1, 0);
-    lv_obj_set_style_border_color(tasto_silenzio, lv_color_hex(COLORE_BORDO), 0);
-    lv_obj_set_style_shadow_width(tasto_silenzio, 0, 0);
-    lv_obj_add_event_cb(tasto_silenzio, tocco_silenzio, LV_EVENT_CLICKED, NULL);
-    icona_silenzio = lv_label_create(tasto_silenzio);
-    lv_obj_set_style_text_font(icona_silenzio, &lv_font_montserrat_24, 0);
-    silenzio_icona_bloccato();
-    lv_obj_center(icona_silenzio);
-    lv_obj_add_flag(tasto_silenzio, LV_OBJ_FLAG_HIDDEN);
+    // Fila in alto (21/12/2026), sulla riga dell'ora che da sbloccato va a sinistra (aggiorna_bloccato): Aggiornami (freccia,
+    // in oro come nell'app), Ferma (altoparlante, spento da fermo) e la rotella delle Impostazioni. 56 x 46 ciascuno, 14 px
+    // fra l'uno e l'altro, a x 176-372: lontani dal bordo arrotondato. Nascosti finche' l'orologio non e' sbloccato.
+    tasto_aggiorna = tasto_alto(schermo, FILA_ALTA_X0, LV_SYMBOL_REFRESH, true, tocco_ripeti, QUALE_PUNTO);
+    tasto_ferma = tasto_alto(schermo, FILA_ALTA_X0 + FILA_ALTA_PASSO, LV_SYMBOL_VOLUME_MAX, false, tocco_ferma, QUALE_PUNTO);
+    tasto_ingranaggio = tasto_alto(schermo, FILA_ALTA_X0 + 2 * FILA_ALTA_PASSO, LV_SYMBOL_SETTINGS, false, tocco_impostazioni, 0);
+    tasti_voce[QUALE_PUNTO].ripeti = tasto_aggiorna;
+    tasti_voce[QUALE_PUNTO].ferma = tasto_ferma;
+    abilita(tasto_aggiorna, false);
+    abilita(tasto_ferma, false);
 
     etichetta_messaggio = lv_label_create(schermo);
     lv_obj_set_width(etichetta_messaggio, 370);
@@ -2643,8 +2652,6 @@ static void tempi_telemetria(int esito)
 static bool continua_ascolto(void)
 {
     if (ferma_ascolto || leggi_boot()) { ascolto_fermato = true; return false; }
-    const uint32_t p = pausa_dal;
-    if (voce_in_pausa && p && adesso_ms() - p > PAUSA_MAX_MS) { ascolto_fermato = true; return false; }
     return true;
 }
 

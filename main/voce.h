@@ -90,8 +90,6 @@ void voce_giro_chiudi(voce_giro_t *g);
 // o non si scrive (il passo in voce_errore()).
 // Suono mentre scarica (27/11/2026): con `pronti` si suonano solo i primi *pronti campioni (li aggiorna un altro compito) e,
 // raggiunti, silenzio finche' ne arrivano altri; con *finito vero non ne arrivano piu' e si chiude. NULL, NULL: tutto pronto.
-// Vera: la lettura in corso suona silenzio senza avanzare (tasto Pausa); falsa: riprende da dove era.
-extern volatile bool voce_in_pausa;
 bool voce_riproduci(const int16_t *pcm, size_t campioni, const volatile size_t *pronti, const volatile bool *finito,
                     bool (*continua)(void));
 // Tono di prova del tasto Volume (02/12/2026): un bip breve al volume in uso, con voce_riproduci (7,2 KB nella PSRAM, liberati
