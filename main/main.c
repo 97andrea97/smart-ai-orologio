@@ -1563,9 +1563,26 @@ static void disegna_punto_bloccato(void)
     for (int s = 0; s < PUNTO_SEZIONI; s++) {
         if (punto->n[s] == 0 && punto->nv[s] == 0) continue;
         mostrate++;
-        lv_obj_t *t = scritta_punto(sezioni, &lv_font_montserrat_18, PUNTO_COLORI[s]);
+        // Letto sta accanto al titolo di Fatto (21/12/2026), non su una riga sua: una fila col titolo che prende lo spazio rimasto.
+        const bool con_letto = s == SEZ_FATTO && punto->nv[0] > 0 && punto->id[0];
+        lv_obj_t *dove = sezioni;
+        if (con_letto) {
+            dove = lv_obj_create(sezioni);
+            lv_obj_remove_style_all(dove);
+            lv_obj_set_size(dove, LV_PCT(100), LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(dove, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(dove, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_column(dove, 12, 0);
+            lv_obj_remove_flag(dove, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_flag(dove, LV_OBJ_FLAG_SCROLLABLE);
+        }
+        lv_obj_t *t = scritta_punto(dove, &lv_font_montserrat_18, PUNTO_COLORI[s]);
         lv_label_set_text_fmt(t, "%s  %d", PUNTO_TITOLI[s], punto->n[s]);
-        if (s == SEZ_FATTO && punto->nv[0] > 0 && punto->id[0]) tasto_piccolo_stile(sezioni, "Letto", 82, true, tocco_letto_tutto, 0);
+        if (con_letto) {
+            lv_obj_set_width(t, 0);           // in fila: la larghezza la da' flex_grow, non il 100% di scritta_punto
+            lv_obj_set_flex_grow(t, 1);
+            tasto_piccolo_stile(dove, "Letto", 82, true, tocco_letto_tutto, 0);
+        }
         for (int i = 0; i < punto->nv[s]; i++) riga_punto(s, i);
         if (punto->n[s] > punto->nv[s]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "+%d", punto->n[s] - punto->nv[s]);
     }
