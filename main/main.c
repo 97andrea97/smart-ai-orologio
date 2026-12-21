@@ -623,7 +623,7 @@ static char punto_id_ascolta[33];
 static volatile uint32_t punto_rileggi_dal = 0;
 static char punto_rileggi_id[33];
 static volatile bool punto_ritentato = false;   // la prossima lettura del punto e' gia' il secondo tentativo
-// Aggiornami come aggiornamento vero (21/12/2026, Andrea): il tocco chiede prima il riepilogo al PC e legge quello che arriva.
+// Aggiornami come aggiornamento vero (21/12/2026): il tocco chiede prima il riepilogo al PC e legge quello che arriva.
 // `punto_aggiorna_dal` (0 = no): da quando si aspetta. Senza risposta entro PUNTO_RILEGGI_MS, o con un errore, si legge quello
 // sullo schermo. Nessuna radio in piu': e' la stessa richiesta "punto" che `ritocco` fa comunque a schermo acceso.
 static volatile uint32_t punto_aggiorna_dal = 0;
@@ -675,7 +675,7 @@ static void tocco_ripeti(lv_event_t *e)
 static void tocco_silenzio(lv_event_t *e);    // piu' sotto, col resto del Silenzioso
 static void silenzio_icona_bloccato(void);
 
-// L'altoparlante (21/12/2026, al posto di Pausa; chiarito da Andrea lo stesso giorno): durante una lettura la ferma, senza
+// L'altoparlante (21/12/2026, al posto di Pausa; chiarito dal proprietario lo stesso giorno): durante una lettura la ferma, senza
 // ripresa (per riascoltare la freccia); fuori da una lettura passa fra voce (gli aggiornamenti si leggono da soli) e silenzioso
 // (solo schermo). L'icona dice lo stato: altoparlante o altoparlante barrato.
 static void tocco_ferma(lv_event_t *e)
@@ -2364,7 +2364,7 @@ static void disegna_emily(lv_obj_t *schermo)
     lv_obj_t *indietro = tasto_piccolo_stile(testa, "Indietro", 130, true, tocco_emily_indietro, 0);
     lv_obj_align(indietro, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_t *titolo = lv_label_create(testa);
-    lv_label_set_text(titolo, "Mimichat");   // il nome della chat voluto da Andrea (21/12/2026)
+    lv_label_set_text(titolo, "Mimichat");   // il nome della chat scelto il 21/12/2026
     lv_obj_set_style_text_font(titolo, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(titolo, lv_color_hex(COLORE_ORO), 0);
     lv_obj_align(titolo, LV_ALIGN_RIGHT_MID, -8, 0);
@@ -3761,7 +3761,7 @@ static void emily_elenco_ora(char *risposta)
     if (!riga) { cJSON_Delete(r); emily_stato("Memoria piena"); return; }
     cJSON *msg = cJSON_GetObjectItemCaseSensitive(r, "msg");
     const int tutti = cJSON_IsArray(msg) ? cJSON_GetArraySize(msg) : 0;
-    // Il PC li manda dal piu' vecchio al piu' recente; a schermo il piu' recente sta in alto (Andrea, 21/12/2026), e se ne
+    // Il PC li manda dal piu' vecchio al piu' recente; a schermo il piu' recente sta in alto (21/12/2026), e se ne
     // arrivassero piu' di EMILY_MAX restano i piu' recenti.
     bsp_display_lock(0);
     if (in_emily) {
