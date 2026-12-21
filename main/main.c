@@ -2186,8 +2186,8 @@ static lv_obj_t *tasto_impostazione(lv_obj_t *genitore, const char *testo, lv_ev
 }
 
 // ---- schermata Emily (21/12/2026) ---------------------------------------------------------------------------------
-// La chat privata con Emily, tenuta dal PC (PROTOCOLLO.md del PC, "Emily"): gli ultimi messaggi (al piu' EMILY_MAX, il piu'
-// vecchio in alto), un tocco su una riga la fa sentire (BOOT, Indietro o un altro tocco la fermano), BOOT tenuto premuto qui
+// La chat privata con Emily (a schermo "Mimichat"), tenuta dal PC (PROTOCOLLO.md del PC, "Emily"): gli ultimi messaggi (al
+// piu' EMILY_MAX, il piu' recente in alto), un tocco su una riga la fa sentire (BOOT, Indietro o un altro tocco la fermano), BOOT tenuto premuto qui
 // registra un vocale per Emily, che parte SOLO col tocco su Invia: mai al rilascio, mai da solo, mai ripetuto. Un vocale non
 // inviato si annulla con Annulla o uscendo. Batteria: si chiede al PC solo a schermata aperta (all'apertura e dopo un invio),
 // niente vibrazione ne' avviso per i messaggi nuovi, nessuna richiesta in sottofondo; la radio segue le regole di sempre
@@ -2364,7 +2364,7 @@ static void disegna_emily(lv_obj_t *schermo)
     lv_obj_t *indietro = tasto_piccolo_stile(testa, "Indietro", 130, true, tocco_emily_indietro, 0);
     lv_obj_align(indietro, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_t *titolo = lv_label_create(testa);
-    lv_label_set_text(titolo, "Emily");
+    lv_label_set_text(titolo, "Mimichat");   // il nome della chat voluto da Andrea (21/12/2026)
     lv_obj_set_style_text_font(titolo, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(titolo, lv_color_hex(COLORE_ORO), 0);
     lv_obj_align(titolo, LV_ALIGN_RIGHT_MID, -8, 0);
@@ -2414,7 +2414,7 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     lv_obj_t *indietro = tasto_impostazione(impostazioni, "Indietro", tocco_impostazioni_indietro, NULL);
     lv_obj_set_style_border_color(indietro, lv_color_hex(COLORE_ORO), 0);
     if (lv_obj_get_child(indietro, 0)) lv_obj_set_style_text_color(lv_obj_get_child(indietro, 0), lv_color_hex(COLORE_ORO), 0);
-    tasto_impostazione(impostazioni, "Emily", tocco_emily, NULL);   // la chat privata (21/12/2026)
+    tasto_impostazione(impostazioni, "Mimichat", tocco_emily, NULL);   // la chat privata con Emily (21/12/2026)
     // Limiti di Claude (16/12/2026, app 201): quanto rimane di 5 ore e settimana; un tocco mostra azzeramento ed eta' nella fascia.
     tasto_limiti = tasto_impostazione(impostazioni, "Limiti: --", tocco_limiti, &tasto_limiti_testo);
     lv_obj_set_style_text_font(tasto_limiti_testo, &lv_font_montserrat_18, 0);
@@ -3761,15 +3761,14 @@ static void emily_elenco_ora(char *risposta)
     if (!riga) { cJSON_Delete(r); emily_stato("Memoria piena"); return; }
     cJSON *msg = cJSON_GetObjectItemCaseSensitive(r, "msg");
     const int tutti = cJSON_IsArray(msg) ? cJSON_GetArraySize(msg) : 0;
-    int salta = tutti > EMILY_MAX ? tutti - EMILY_MAX : 0;   // se ne arrivassero di piu', gli ultimi
+    // Il PC li manda dal piu' vecchio al piu' recente; a schermo il piu' recente sta in alto (Andrea, 21/12/2026), e se ne
+    // arrivassero piu' di EMILY_MAX restano i piu' recenti.
     bsp_display_lock(0);
     if (in_emily) {
         lv_obj_clean(emily_lista);
         emily_n = 0;
-        cJSON *m;
-        cJSON_ArrayForEach(m, msg) {
-            if (salta > 0) { salta--; continue; }
-            if (emily_n >= EMILY_MAX) break;
+        for (int q = tutti - 1; q >= 0 && emily_n < EMILY_MAX; q--) {
+            cJSON *m = cJSON_GetArrayItem(msg, q);
             cJSON *id = cJSON_GetObjectItemCaseSensitive(m, "id");
             if (!cJSON_IsNumber(id)) continue;
             cJSON *tipo = cJSON_GetObjectItemCaseSensitive(m, "tipo");
@@ -3800,8 +3799,7 @@ static void emily_elenco_ora(char *risposta)
         if (emily_n == 0) emily_stato_bloccato("Nessun messaggio");
         else if (strcmp(lv_label_get_text(emily_riga), EMILY_CHIEDO) == 0) emily_stato_bloccato("");
         lv_obj_update_layout(emily_lista);
-        lv_obj_t *ultima = emily_n ? lv_obj_get_child(emily_lista, emily_n - 1) : NULL;
-        if (ultima) lv_obj_scroll_to_view_recursive(ultima, LV_ANIM_OFF);
+        lv_obj_scroll_to_y(emily_lista, 0, LV_ANIM_OFF);   // in cima, sul piu' recente
     }
     bsp_display_unlock();
     free(riga);
