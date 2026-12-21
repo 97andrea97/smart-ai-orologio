@@ -609,6 +609,13 @@ typedef struct { lv_obj_t *ripeti, *ferma; } tasti_voce_t;
 static tasti_voce_t tasti_voce[2];
 static volatile bool punto_ascolta_richiesta = false;   // la voce del punto, chiesta a `parla`
 static char punto_id_ascolta[33];
+// Aggiornami con un riepilogo vecchio (21/12/2026): il PC risponde senza_audio perche' l'id chiesto non e' piu' il suo punto
+// (orologio_voce.mjs, audio). Allora si chiede il punto nuovo e, se arriva entro PUNTO_RILEGGI_MS con un id diverso, lo si
+// legge una volta sola. `punto_rileggi_dal` (0 = no) e l'id vecchio li scrive `parla`, li legge e azzera il dialogo.
+#define PUNTO_RILEGGI_MS 20000
+static volatile uint32_t punto_rileggi_dal = 0;
+static char punto_rileggi_id[33];
+static volatile bool punto_ritentato = false;   // la prossima lettura del punto e' gia' il secondo tentativo
 
 // Spento o acceso un tasto (spento: piu' tenue e non risponde ai tocchi). Col blocco di LVGL preso.
 static void abilita(lv_obj_t *o, bool si)
@@ -1762,6 +1769,19 @@ static void punto_ricevi(const cJSON *r)
     }
     const bool pannello_aperto = !lv_obj_has_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
     bsp_display_unlock();
+    // Aggiornami andato a vuoto su un riepilogo vecchio (21/12/2026): col punto nuovo si rilegge, una volta.
+    const uint32_t rd = punto_rileggi_dal;
+    if (rd) {
+        punto_rileggi_dal = 0;
+        if (adesso_ms() - rd < PUNTO_RILEGGI_MS && punto->id[0] && strcmp(punto->id, punto_rileggi_id) != 0) {
+            snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
+            snprintf(punto_annunciato, sizeof punto_annunciato, "%s", punto->id);   // non lo rilegge anche da solo
+            punto_ritentato = true;
+            punto_ascolta_richiesta = true;
+            return;
+        }
+        stato_voce("Il PC non ha la voce pronta: riprova fra poco", false);   // stesso id o troppo tardi: l'errore di prima
+    }
     if (!punto->id[0] || !punto->audio || punto->letto || strcmp(punto->id, punto_annunciato) == 0) return;
     // A schermo spento (il controllo periodico, 19/12/2026) non si legge ne' vibra: si annuncia al primo punto a schermo acceso.
     if (schermo_spento) return;
@@ -2871,8 +2891,19 @@ static void ascolta(bool a_richiesta)
 static void ascolta_punto(const char *id)
 {
     ferma_ascolto = false;
+    const bool ritentato = punto_ritentato;
+    punto_ritentato = false;
     stato_voce("Leggo il riepilogo...", false);
     const char *esito = ascolta_risposta(id);
+    // senza_audio: l'id del punto sullo schermo non e' piu' quello del PC (21/12/2026). Si chiede il nuovo e lo legge
+    // punto_ricevi, una volta sola; nessuna radio in piu': e' la richiesta che `ritocco` farebbe comunque.
+    if (esito && !ritentato && strstr(esito, "voce pronta")) {
+        snprintf(punto_rileggi_id, sizeof punto_rileggi_id, "%s", id);
+        punto_rileggi_dal = adesso_ms() | 1;
+        punto_da_chiedere = true;
+        stato_voce("Riepilogo cambiato: prendo il nuovo e lo leggo", false);
+        return;
+    }
     if (esito) { telemetria_errore("audio", esito); stato_voce(esito, false); }
     else stato_voce(ascolto_fermato ? "Lettura interrotta" : "", false);
 }
