@@ -74,6 +74,52 @@ static bool accendi_bit(uint8_t reg, int bit)
 static void fine_carica_4v1(void);
 static void pressione_lunga_2s5(void);
 
+// Uscite dell'AXP2101 (21/12/2026, batteria): solo lettura, per decidere in seguito quali spegnere. Datasheet AXP2101
+// (files.waveshare.com/wiki/common, X-power-AXP2101_SWcharge_V1.0, 6.13.2.69, 6.13.2.75, 6.13.2.76): 0x80 bit 0..3 = DCDC1..4,
+// 0x90 bit 0..7 = ALDO1..4, BLDO1..2, CPUSLDO, DLDO1, 0x91 bit 0 = DLDO2 (1 = accesa); il valore di partenza e' "EFUSE", cioe'
+// deciso in fabbrica e non scritto nel datasheet. Non si spegne niente: dallo schema Waveshare (ESP32-S3-Touch-AMOLED-2.06.pdf)
+// DCDC1 = VCC3V3 (tutto), ALDO1 = A3V3 (parte analogica del codec, la digitale e' su VCC3V3), ALDO2 = schermo, ALDO3 = motore
+// (gia' spento dal suo transistor su GPIO18); delle altre non e' certo che siano scollegate.
+static void uscite_nel_registro(void)
+{
+    uint8_t dcdc, ldo0, ldo1;
+    if (!leggi(0x80, &dcdc) || !leggi(0x90, &ldo0) || !leggi(0x91, &ldo1)) { ESP_LOGW(TAG, "uscite: registri non letti"); return; }
+    ESP_LOGI(TAG, "uscite accese: 0x80 = 0x%02x (bit 0..3 DCDC1..4), 0x90 = 0x%02x (bit 0..7 ALDO1..4, BLDO1..2, CPUSLDO, DLDO1), "
+             "0x91 = 0x%02x (bit 0 DLDO2)", dcdc, ldo0, ldo1);
+}
+
+// Sensore di movimento QMI8658 a riposo (21/12/2026, batteria): il firmware non lo usa e il pacchetto della scheda non lo tocca
+// (BSP_CAPS_IMU 0), quindi resta acceso nel modo di partenza. Datasheet QMI8658C (files.waveshare.com/wiki/common), tabella 31:
+// all'accensione circa 50 uA, Power-Down circa 20 uA con CTRL1 (0x02) bit 0 SensorDisable = 1 e CTRL7 (0x08) = 0 (tutti i sensori
+// spenti); l'interfaccia resta viva e i registri si conservano. Indirizzo 0x6B (SA0 alto; 0x6A se scollegato, paragrafo I2C);
+// sullo schema Waveshare e' 0x6B. Si scrive solo se WHO_AM_I (0x00) vale 0x05; CTRL1 si legge e si cambia solo il bit 0.
+// Una volta all'avvio: dopo un reset del chip dell'orologio il sensore resta alimentato e a riposo.
+static void movimento_a_riposo(void)
+{
+    static const uint16_t indirizzi[] = { 0x6B, 0x6A };
+    for (int i = 0; i < 2; i++) {
+        if (i2c_master_probe(bsp_i2c_get_handle(), indirizzi[i], ATTESA_MS) != ESP_OK) continue;
+        i2c_device_config_t cfg = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = indirizzi[i], .scl_speed_hz = 100000 };
+        i2c_master_dev_handle_t imu = NULL;
+        if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &cfg, &imu) != ESP_OK) { ESP_LOGW(TAG, "QMI8658 non aggiunto"); return; }
+        uint8_t reg = 0x00, id = 0, c1 = 0;
+        bool ok = i2c_master_transmit_receive(imu, &reg, 1, &id, 1, ATTESA_MS) == ESP_OK && id == 0x05;
+        if (ok) {
+            reg = 0x02;
+            uint8_t ctrl7[2] = { 0x08, 0x00 };
+            ok = i2c_master_transmit(imu, ctrl7, 2, ATTESA_MS) == ESP_OK
+                 && i2c_master_transmit_receive(imu, &reg, 1, &c1, 1, ATTESA_MS) == ESP_OK;
+            uint8_t ctrl1[2] = { 0x02, (uint8_t)(c1 | 0x01) };
+            ok = ok && i2c_master_transmit(imu, ctrl1, 2, ATTESA_MS) == ESP_OK;
+        }
+        i2c_master_bus_rm_device(imu);
+        if (ok) ESP_LOGI(TAG, "QMI8658 a 0x%02x a riposo (CTRL1 da 0x%02x a 0x%02x)", indirizzi[i], c1, c1 | 0x01);
+        else ESP_LOGW(TAG, "QMI8658 a 0x%02x: WHO_AM_I 0x%02x o scrittura non riuscita, non toccato", indirizzi[i], id);
+        return;
+    }
+    ESP_LOGW(TAG, "QMI8658 non trovato a 0x6B ne' a 0x6A");
+}
+
 void batteria_avvia(void)
 {
     if (bsp_i2c_init() != ESP_OK) { ESP_LOGW(TAG, "bus I2C non pronto"); return; }
@@ -89,6 +135,8 @@ void batteria_avvia(void)
     ESP_LOGI(TAG, "AXP2101 %s", ok ? "pronto" : "non risponde");
     if (ok) fine_carica_4v1();
     if (ok) pressione_lunga_2s5();
+    if (ok) uscite_nel_registro();
+    movimento_a_riposo();
 }
 
 // Pressione lunga di PWR a 2,5 s e relativo avviso acceso (vedi in cima). Si scrive solo se il registro dice altro; il valore
