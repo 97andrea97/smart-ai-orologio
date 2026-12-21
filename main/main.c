@@ -2710,7 +2710,7 @@ static const char *ascolta_risposta(const char *id)
         if (chiedi_ima) snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u,\"cod\":\"ima\"%s%s}", id, (unsigned)i, v_campo, v_valore);
         else snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u%s%s}", id, (unsigned)i, v_campo, v_valore);
         // Un pezzo perso si chiede ancora una volta, poi si rinuncia (il testo e' gia' a schermo).
-        // 20/12/2026 (Andrea: "se ci sono problemi deve dirlo esplicitamente, altrimenti non capisco se debba aspettare"):
+        // 20/12/2026 (richiesta: i problemi vanno detti esplicitamente, se no non si capisce se aspettare):
         // dopo il primo tentativo fallito la fascia dice perche' e che si riprova, invece di restare su "Leggo...".
         ponte_esito_t e = PONTE_ERRORE;
         for (int t = 0; t < 2 && e != PONTE_OK; t++) {
