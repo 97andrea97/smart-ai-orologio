@@ -120,6 +120,11 @@ static lv_obj_t *tasto_volume_testo = NULL;
 // Impostazioni in fondo alla schermata dell'assistente e si chiude da sola quando l'orologio si blocca.
 static lv_obj_t *impostazioni = NULL;
 static volatile bool in_impostazioni = false;
+// Schermata Emily (21/12/2026): la chat privata, aperta dalle Impostazioni (in_emily vale solo con in_impostazioni). Il resto
+// piu' sotto, "schermata Emily"; emily_esci_bloccato la chiude (e annulla un vocale non inviato).
+static lv_obj_t *emily = NULL;
+static volatile bool in_emily = false;
+static void emily_esci_bloccato(void);
 // Il tasto che apre le Impostazioni (29/11/2026): in alto a sinistra, piccolo, con l'icona della rotella
 // (LV_SYMBOL_SETTINGS dei caratteri Montserrat di LVGL) al posto della scritta in mezzo alla lista. Solo da sbloccato.
 static lv_obj_t *tasto_ingranaggio = NULL;
@@ -327,8 +332,10 @@ static void aggiorna_bloccato(void)
         if (abbinato) lv_label_set_text(etichetta_messaggio, TESTO_BLOCCATO);
     }
     if (!(abbinato && sbloccato)) in_impostazioni = false;   // bloccato: le Impostazioni si chiudono con lo schermo
+    if (in_emily && !in_impostazioni) emily_esci_bloccato();   // e con loro Emily
     if (assistente) visibile(assistente, abbinato && sbloccato && !in_impostazioni);
-    if (impostazioni) visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
+    if (impostazioni) visibile(impostazioni, abbinato && sbloccato && in_impostazioni && !in_emily);
+    if (emily) visibile(emily, abbinato && sbloccato && in_emily);
     // Fila in alto (21/12/2026): con i tre tasti l'ora va a sinistra, sulla stessa riga; senza, torna in mezzo.
     const bool fila_alta = abbinato && sbloccato && !in_impostazioni;
     if (tasto_ingranaggio) visibile(tasto_ingranaggio, fila_alta);   // dentro c'e' Indietro
@@ -2178,6 +2185,220 @@ static lv_obj_t *tasto_impostazione(lv_obj_t *genitore, const char *testo, lv_ev
     return b;
 }
 
+// ---- schermata Emily (21/12/2026) ---------------------------------------------------------------------------------
+// La chat privata con Emily, tenuta dal PC (PROTOCOLLO.md del PC, "Emily"): gli ultimi messaggi (al piu' EMILY_MAX, il piu'
+// vecchio in alto), un tocco su una riga la fa sentire (BOOT, Indietro o un altro tocco la fermano), BOOT tenuto premuto qui
+// registra un vocale per Emily, che parte SOLO col tocco su Invia: mai al rilascio, mai da solo, mai ripetuto. Un vocale non
+// inviato si annulla con Annulla o uscendo. Batteria: si chiede al PC solo a schermata aperta (all'apertura e dopo un invio),
+// niente vibrazione ne' avviso per i messaggi nuovi, nessuna richiesta in sottofondo; la radio segue le regole di sempre
+// (`ritocco`: Bluetooth a schermo acceso, wifi solo durante uno scambio). Il lavoro di rete lo fa `parla` (piu' sotto, "Emily:
+// il lavoro di rete"); qui le callback di LVGL alzano le richieste. Memoria: le righe sono oggetti di LVGL creati quando arriva
+// l'elenco e cancellati all'uscita; l'elenco si legge nel buffer della risposta di `parla` (PSRAM), l'audio come la risposta letta.
+#define EMILY_MAX 8
+#define EMILY_TESTO_MAX 400   // caratteri di un messaggio a schermo (il PC ne manda al piu' 6000 per tutto l'elenco)
+#define EMILY_CHIEDO "Chiedo i messaggi..."
+static lv_obj_t *emily_lista = NULL, *emily_riga = NULL, *emily_scelta = NULL, *emily_scelta_testo = NULL;
+static lv_obj_t *emily_invia_tasto = NULL, *emily_annulla_tasto = NULL;
+static int emily_ids[EMILY_MAX];
+static int emily_n = 0;
+// Richieste per `parla`: le alzano le callback, le consuma `parla`.
+static volatile bool emily_chiedi = false, emily_manda = false, emily_suona_chiesto = false;
+static volatile int emily_suona = 0;             // id del messaggio da sentire
+static volatile bool emily_suona_ora = false;    // un messaggio di Emily sta suonando
+// Il vocale registrato e non ancora inviato o annullato (l'id del giro dato dal PC) e la sua durata: li scrivono `parla` e le
+// callback, sempre col blocco di LVGL preso. emily_sospeso lo specchia per `orecchio`, che non prende il blocco.
+// emily_r_butta: il vocale da annullare (lo manda `parla`, una volta).
+static char emily_r[9], emily_r_butta[9];
+static int emily_s = 0;
+static volatile bool emily_sospeso = false, emily_butta = false;
+
+static void emily_stato_bloccato(const char *testo) { if (emily_riga) lv_label_set_text(emily_riga, testo); }
+
+// La riga di stato di Emily, da un compito (prende il blocco). Solo a schermata aperta.
+static void emily_stato(const char *testo)
+{
+    bsp_display_lock(0);
+    if (in_emily) emily_stato_bloccato(testo);
+    bsp_display_unlock();
+}
+
+// Durata del vocale con Invia e Annulla, o niente.
+static void emily_scelta_bloccato(bool si)
+{
+    if (!emily_scelta) return;
+    if (si) lv_label_set_text_fmt(emily_scelta_testo, "Vocale di %d s", emily_s);
+    abilita(emily_invia_tasto, true);
+    abilita(emily_annulla_tasto, true);
+    visibile(emily_scelta, si);
+}
+
+// Il vocale in sospeso passa da annullare (a `parla`).
+static void emily_butta_bloccato(void)
+{
+    if (!emily_r[0]) return;
+    memcpy(emily_r_butta, emily_r, sizeof emily_r);
+    emily_r[0] = 0;
+    emily_sospeso = false;
+    emily_butta = true;
+    emily_scelta_bloccato(false);
+    sveglia_compiti();
+}
+
+// Esce dalla schermata (Indietro, blocco): ferma l'audio, annulla il vocale non inviato (durante un invio no: decide l'esito,
+// emily_invia) e cancella le righe.
+static void emily_esci_bloccato(void)
+{
+    in_emily = false;
+    emily_chiedi = false;
+    emily_suona_chiesto = false;
+    if (emily_suona_ora) ferma_ascolto = true;
+    if (!emily_manda) emily_butta_bloccato();
+    if (emily_lista) lv_obj_clean(emily_lista);
+    emily_n = 0;
+    emily_scelta_bloccato(false);
+    emily_stato_bloccato("");
+}
+
+// Callback di LVGL (blocco gia' preso).
+static void tocco_emily(lv_event_t *e)
+{
+    (void)e;
+    vibra(30);
+    in_emily = true;
+    emily_stato_bloccato(EMILY_CHIEDO);
+    emily_chiedi = true;
+    sveglia_compiti();
+    aggiorna_bloccato();
+}
+
+static void tocco_emily_indietro(lv_event_t *e)
+{
+    (void)e;
+    vibra(30);
+    emily_esci_bloccato();
+    aggiorna_bloccato();
+}
+
+static void tocco_emily_riga(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (emily_suona_ora) { ferma_ascolto = true; return; }   // un tocco mentre suona la ferma
+    if (k < 0 || k >= emily_n || emily_suona_chiesto) return;
+    vibra(30);
+    emily_suona = emily_ids[k];
+    emily_suona_chiesto = true;
+    emily_stato_bloccato("Scarico l'audio...");
+    sveglia_compiti();
+}
+
+static void tocco_emily_invia(lv_event_t *e)
+{
+    (void)e;
+    if (!emily_r[0] || emily_manda) return;
+    vibra(30);
+    emily_manda = true;
+    abilita(emily_invia_tasto, false);
+    abilita(emily_annulla_tasto, false);
+    emily_stato_bloccato("Invio a Emily...");
+    sveglia_compiti();
+}
+
+static void tocco_emily_annulla(lv_event_t *e)
+{
+    (void)e;
+    if (emily_manda) return;
+    vibra(30);
+    emily_butta_bloccato();
+    emily_stato_bloccato("Vocale annullato");
+}
+
+// Una riga dell'elenco (col blocco preso): `k` e' il posto in emily_ids.
+static void emily_riga_bloccato(int k, const char *testo, bool mio)
+{
+    lv_obj_t *b = lv_button_create(emily_lista);
+    lv_obj_set_size(b, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(b, 12, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(mio ? COLORE_TASTO : COLORE_CARTA), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(mio ? COLORE_BORDO : COLORE_ORO), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 10, 0);
+    lv_obj_add_event_cb(b, tocco_emily_riga, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(COLORE_TESTO), 0);
+    lv_label_set_text(l, testo);
+}
+
+static lv_obj_t *tasto_emily_grande(lv_obj_t *genitore, const char *testo, bool oro, lv_event_cb_t cb)
+{
+    lv_obj_t *s = NULL;
+    lv_obj_t *b = tasto_impostazione(genitore, testo, cb, &s);
+    lv_obj_set_size(b, 180, 64);
+    lv_obj_set_style_radius(b, 32, 0);
+    lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    if (oro) {
+        lv_obj_set_style_border_color(b, lv_color_hex(COLORE_ORO), 0);
+        lv_obj_set_style_text_color(s, lv_color_hex(COLORE_ORO), 0);
+    }
+    return b;
+}
+
+// Il contenitore, creato una volta (disegna) e nascosto: Indietro e titolo, la lista che scorre, il vocale da inviare, lo stato.
+static void disegna_emily(lv_obj_t *schermo)
+{
+    emily = lv_obj_create(schermo);
+    lv_obj_remove_style_all(emily);
+    lv_obj_set_size(emily, 390, 330);   // lo stesso posto delle Impostazioni, che si nascondono quando questa si apre
+    lv_obj_align(emily, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_set_flex_flow(emily, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(emily, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(emily, 8, 0);
+    lv_obj_remove_flag(emily, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *testa = lv_obj_create(emily);
+    lv_obj_remove_style_all(testa);
+    lv_obj_set_size(testa, 370, 44);
+    lv_obj_remove_flag(testa, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *indietro = tasto_piccolo_stile(testa, "Indietro", 130, true, tocco_emily_indietro, 0);
+    lv_obj_align(indietro, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *titolo = lv_label_create(testa);
+    lv_label_set_text(titolo, "Emily");
+    lv_obj_set_style_text_font(titolo, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(titolo, lv_color_hex(COLORE_ORO), 0);
+    lv_obj_align(titolo, LV_ALIGN_RIGHT_MID, -8, 0);
+    emily_lista = lv_obj_create(emily);
+    lv_obj_remove_style_all(emily_lista);
+    lv_obj_set_width(emily_lista, 370);
+    lv_obj_set_flex_grow(emily_lista, 1);
+    lv_obj_set_flex_flow(emily_lista, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(emily_lista, 6, 0);
+    lv_obj_add_flag(emily_lista, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(emily_lista, LV_DIR_VER);
+    emily_scelta = lv_obj_create(emily);
+    lv_obj_remove_style_all(emily_scelta);
+    lv_obj_set_size(emily_scelta, 370, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(emily_scelta, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(emily_scelta, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(emily_scelta, 6, 0);
+    lv_obj_remove_flag(emily_scelta, LV_OBJ_FLAG_SCROLLABLE);
+    emily_scelta_testo = lv_label_create(emily_scelta);
+    lv_obj_set_width(emily_scelta_testo, 370);
+    lv_obj_set_style_text_font(emily_scelta_testo, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(emily_scelta_testo, lv_color_hex(COLORE_TESTO), 0);
+    emily_invia_tasto = tasto_emily_grande(emily_scelta, "Invia", true, tocco_emily_invia);
+    emily_annulla_tasto = tasto_emily_grande(emily_scelta, "Annulla", false, tocco_emily_annulla);
+    lv_obj_add_flag(emily_scelta, LV_OBJ_FLAG_HIDDEN);
+    emily_riga = lv_label_create(emily);
+    lv_obj_set_width(emily_riga, 370);
+    lv_label_set_long_mode(emily_riga, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(emily_riga, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(emily_riga, lv_color_hex(COLORE_TENUE), 0);
+    lv_label_set_text(emily_riga, "");
+    lv_obj_add_flag(emily, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void disegna_impostazioni(lv_obj_t *schermo)
 {
     impostazioni = lv_obj_create(schermo);
@@ -2193,6 +2414,7 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     lv_obj_t *indietro = tasto_impostazione(impostazioni, "Indietro", tocco_impostazioni_indietro, NULL);
     lv_obj_set_style_border_color(indietro, lv_color_hex(COLORE_ORO), 0);
     if (lv_obj_get_child(indietro, 0)) lv_obj_set_style_text_color(lv_obj_get_child(indietro, 0), lv_color_hex(COLORE_ORO), 0);
+    tasto_impostazione(impostazioni, "Emily", tocco_emily, NULL);   // la chat privata (21/12/2026)
     // Limiti di Claude (16/12/2026, app 201): quanto rimane di 5 ore e settimana; un tocco mostra azzeramento ed eta' nella fascia.
     tasto_limiti = tasto_impostazione(impostazioni, "Limiti: --", tocco_limiti, &tasto_limiti_testo);
     lv_obj_set_style_text_font(tasto_limiti_testo, &lv_font_montserrat_18, 0);
@@ -2219,7 +2441,7 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     silenzio_icona_bloccato();   // la voce Silenzioso non sta piu' qui: e' l'altoparlante in alto (21/12/2026)
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(impostazioni, testo, tocco_consumo, &tasto_consumo_testo);
-    // Quinto senza Risponde, sesto con: cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330, il sesto si raggiunge scorrendo.
+    // (Dal 21/12/2026 con Emily e' uno piu' in basso.) Quinto senza Risponde, sesto con: cinque righe da 56 px piu' quattro spazi da 10 = 320 px su 330, il sesto si raggiunge scorrendo.
     tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);
     snprintf(testo, sizeof testo, "Wifi: %s", rete_attiva() ? "accesa" : "spenta");
     tasto_impostazione(impostazioni, testo, tocco_wifi_interruttore, &tasto_wifi_testo);
@@ -2332,6 +2554,7 @@ static void disegna(void)
     // Schermata dell'assistente (29/11/2026): al posto dei tre tasti, che stanno in fondo alla sua lista.
     disegna_assistente(schermo);
     disegna_impostazioni(schermo);   // nascosta, si apre dal tasto Impostazioni (29/11/2026)
+    disegna_emily(schermo);          // nascosta, si apre dal tasto Emily delle Impostazioni (21/12/2026)
 
     // Versione in piccolo in fondo: dopo un aggiornamento via wifi si vede subito se e' arrivato.
     lv_obj_t *versione = lv_label_create(schermo);
@@ -2767,9 +2990,10 @@ static void suonatore(void *arg)
     vTaskDelete(NULL);
 }
 
-// Scarica e fa sentire la voce di `id` (una risposta, id_voce, o dal 29/11/2026 il punto dell'assistente). NULL se e' andato
-// tutto bene, altrimenti la riga per lo schermo.
-static const char *ascolta_risposta(const char *id)
+// Scarica e fa sentire un audio a pezzi. `testa`: i campi della richiesta prima di "i" (`"t":"voce_audio","id":"..."`, o dal
+// 21/12/2026 `"t":"emily_audio","id":12`). `chiedi_ima`: chiede l'ADPCM; `con_velocita`: aggiunge la velocita' di lettura.
+// NULL se e' andato tutto bene, altrimenti la riga per lo schermo.
+static const char *ascolta_audio(const char *testa, bool chiedi_ima, bool con_velocita)
 {
     char *buf = (char *)heap_caps_malloc(RISPOSTA_AUDIO_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) return "voce non scaricata: PSRAM piena";
@@ -2780,7 +3004,6 @@ static const char *ascolta_risposta(const char *id)
     ascolto_fermato = false;
     // Audio leggero (27/11/2026): se il PC l'ha annunciato si chiede la voce in IMA ADPCM, a pezzi da 2 s (un ottavo dei byte
     // del PCM da 4 s); il PC di prima ignora la richiesta e manda PCM come sempre (la risposta senza "cod").
-    const bool chiedi_ima = voce_pc_ima;
     bool ima = false;
     uint8_t *adpcm = NULL;
     size_t per_pezzo = VOCE_PEZZO_BYTE / 2;   // campioni in un pezzo
@@ -2789,14 +3012,14 @@ static const char *ascolta_risposta(const char *id)
     flusso_pronti = 0;
     flusso_finito = suonatore_chiuso = suonatore_ok = false;
     bool suona = false, provato = false;   // il suonatore e' partito; si e' gia' provato a crearlo
-    const int vi = velocita;
+    const int vi = con_velocita ? velocita : 0;
     const char *v_campo = vi > 0 ? ",\"v\":" : "", *v_valore = vi > 0 ? VELOCITA_PC[vi] : "";
     for (size_t i = 0; i < pezzi && !esito; i++) {
         if (ferma_ascolto || ascolto_fermato || gpio_get_level(TASTO_BOOT) == 0) { ascolto_fermato = true; break; }
         // Velocita' (29/11/2026): la stessa "v" in tutti i pezzi di una lettura (letta qui sotto, prima del primo); senza vale 1.
         char json[128];
-        if (chiedi_ima) snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u,\"cod\":\"ima\"%s%s}", id, (unsigned)i, v_campo, v_valore);
-        else snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u%s%s}", id, (unsigned)i, v_campo, v_valore);
+        if (chiedi_ima) snprintf(json, sizeof json, "{%.72s,\"i\":%u,\"cod\":\"ima\"%s%s}", testa, (unsigned)i, v_campo, v_valore);
+        else snprintf(json, sizeof json, "{%.72s,\"i\":%u%s%s}", testa, (unsigned)i, v_campo, v_valore);
         // Un pezzo perso si chiede ancora una volta, poi si rinuncia (il testo e' gia' a schermo).
         // 20/12/2026 (richiesta: i problemi vanno detti esplicitamente, se no non si capisce se aspettare):
         // dopo il primo tentativo fallito la fascia dice perche' e che si riprova, invece di restare su "Leggo...".
@@ -2820,6 +3043,7 @@ static const char *ascolta_risposta(const char *id)
             if (strcmp(motivo, "silenzioso") == 0) esito = "Silenzioso acceso: spegnilo per sentire la voce";
             else if (strcmp(motivo, "senza_audio") == 0) esito = "Il PC non ha la voce pronta: riprova fra poco";
             else if (strcmp(motivo, "bloccato") == 0) esito = "Orologio bloccato: sbloccalo per sentire la voce";
+            else if (strcmp(motivo, "chat_spenta") == 0) esito = "Chat spenta sul PC";   // Emily (21/12/2026)
             else if (!r) esito = "Risposta del PC illeggibile: riprova";
             else { snprintf(rifiuto, sizeof rifiuto, "Il PC non da' la voce (%.30s)", motivo[0] ? motivo : "senza motivo"); esito = rifiuto; }
             cJSON_Delete(r);
@@ -2901,6 +3125,14 @@ static const char *ascolta_risposta(const char *id)
     if (suonato && !esito && tagliata && !ascolto_fermato) esito = "voce tagliata: il resto e' nell'app";
     free(pcm);
     return esito;
+}
+
+// La voce di `id` (una risposta, id_voce, o dal 29/11/2026 il punto dell'assistente): come prima del 21/12/2026.
+static const char *ascolta_risposta(const char *id)
+{
+    char testa[64];
+    snprintf(testa, sizeof testa, "\"t\":\"voce_audio\",\"id\":\"%.36s\"", id);
+    return ascolta_audio(testa, voce_pc_ima, true);
 }
 
 // La riga sotto la risposta mentre la voce arriva, e cosa e' andato storto (se qualcosa).
@@ -3098,6 +3330,7 @@ typedef struct {
     volatile bool finito;     // BOOT rilasciato (o durata massima): n e' definitivo
     volatile bool pieno;      // dal primo istante di BOOT finche' `parla` non lo ha spedito o buttato
     uint32_t inizio;
+    bool emily;               // registrato nella schermata Emily: va solo a Emily (emily_voce), mai all'assistente (21/12/2026)
 } registrazione_t;
 static registrazione_t posti[POSTI_REGISTRAZIONE];
 
@@ -3156,6 +3389,15 @@ static void orecchio(void *arg)
         if (!telefono_pronto()) rete_sveglia();
         // Nessun caso muto (25/11/2026): ogni pressione da' un segno, anche quando non si puo' registrare.
         if (!memoria_abbinato()) { messaggio("Voce: orologio non abbinato al PC"); vibra(250); continue; }
+        // Schermata Emily (21/12/2026): BOOT mentre suona un suo messaggio lo ferma e basta; un vocale alla volta, finche' non
+        // si invia o si annulla. Quello che si registra qui va solo a Emily (g->emily).
+        const bool per_emily = in_emily;
+        if (per_emily && emily_suona_ora) { ferma_ascolto = true; continue; }
+        if (per_emily) {
+            bool altro = emily_sospeso || emily_manda;
+            for (int i = 0; i < POSTI_REGISTRAZIONE; i++) if (posti[i].pieno && posti[i].emily) altro = true;
+            if (altro) { emily_stato("Prima Invia o Annulla il vocale"); vibra(250); continue; }
+        }
         registrazione_t *g = NULL;
         for (int i = 0; i < POSTI_REGISTRAZIONE && !g; i++) if (!posti[i].pieno) g = &posti[i];
         if (!g) { stato_voce("Aspetta: due messaggi sono ancora da inviare", true); vibra(250); continue; }
@@ -3175,6 +3417,7 @@ static void orecchio(void *arg)
         g->n = 0;
         g->finito = false;
         g->inizio = adesso_ms();
+        g->emily = per_emily;
         inizio_registrazione = g->inizio;
         ultimo_secondo = UINT32_MAX;
         voce_campioni_pronti = 0;
@@ -3418,6 +3661,265 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     return true;
 }
 
+// ---- Emily: il lavoro di rete (21/12/2026) ----------------------------------------------------------------------------
+// Solo da `parla`, a posti vuoti (tranne emily_registra, che e' il posto), e solo per una richiesta alzata da un tocco nella
+// schermata Emily: niente in sottofondo. Nessun invio si ripete da solo: un errore va sulla riga di stato e si ritocca.
+
+static const char *emily_rete_testo(ponte_esito_t e)
+{
+    if (e == PONTE_SENZA_RETE && !telefono_pronto()) return "Telefono non collegato";
+    return ponte_esito_testo(e);
+}
+
+// La risposta del PC se "ok":true (da liberare con cJSON_Delete); se no NULL, col motivo gia' sulla riga di stato. `finale`:
+// il PC ha rifiutato per sempre questo vocale (scaduto, rifiutato).
+static cJSON *emily_leggi(const char *risposta, bool *finale)
+{
+    *finale = false;
+    cJSON *r = cJSON_Parse(risposta);
+    if (r && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ok"))) return r;
+    cJSON *m = r ? cJSON_GetObjectItemCaseSensitive(r, "motivo") : NULL;
+    const char *motivo = cJSON_IsString(m) ? m->valuestring : "";
+    char riga[64];
+    if (!r) snprintf(riga, sizeof riga, "Risposta del PC illeggibile: riprova");
+    else if (strcmp(motivo, "chat_spenta") == 0) snprintf(riga, sizeof riga, "Chat spenta sul PC");
+    else if (strcmp(motivo, "scaduto") == 0) { *finale = true; snprintf(riga, sizeof riga, "Vocale scaduto: registralo di nuovo"); }
+    else if (strcmp(motivo, "rifiutato") == 0) { *finale = true; snprintf(riga, sizeof riga, "Invio rifiutato dal PC"); }
+    else if (strcmp(motivo, "incompleto") == 0) snprintf(riga, sizeof riga, "Vocale arrivato a meta': registralo di nuovo");
+    else snprintf(riga, sizeof riga, "Il PC dice: %.40s", motivo[0] ? motivo : "senza motivo");
+    cJSON_Delete(r);
+    if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); }   // chiude anche Emily
+    else emily_stato(riga);
+    return NULL;
+}
+
+// Il vocale da annullare (emily_r_butta), una volta: se non arriva lo scarta il PC da solo (scade).
+static void emily_annulla_ora(char *risposta)
+{
+    char r[9];
+    bsp_display_lock(0);
+    memcpy(r, emily_r_butta, sizeof r);
+    emily_r_butta[0] = 0;
+    emily_butta = false;
+    bsp_display_unlock();
+    if (!r[0]) return;
+    char json[64];
+    snprintf(json, sizeof json, "{\"t\":\"emily_annulla\",\"r\":\"%.8s\"}", r);
+    memset(risposta, 0, RISPOSTA_VOCE_CAP);
+    const ponte_esito_t e = ponte_scambia(json, risposta, RISPOSTA_VOCE_CAP);
+    if (e != PONTE_OK) ESP_LOGW(TAG, "emily: annullo non arrivato (%s)", ponte_esito_testo(e));
+}
+
+// Invia: solo dal tocco su Invia (emily_manda), una volta. Riuscito: "Inviato" e l'elenco di nuovo. Fallito: i tasti tornano
+// (si ritocca), tranne se il PC l'ha rifiutato per sempre; uscendo durante un invio fallito il vocale si annulla.
+static void emily_invia_ora(char *risposta)
+{
+    char r[9];
+    bsp_display_lock(0);
+    memcpy(r, emily_r, sizeof r);
+    bsp_display_unlock();
+    bool fatto = false, finale = false;
+    if (r[0]) {
+        char json[64];
+        snprintf(json, sizeof json, "{\"t\":\"emily_invia\",\"r\":\"%.8s\"}", r);
+        memset(risposta, 0, RISPOSTA_VOCE_CAP);
+        const ponte_esito_t e = ponte_scambia(json, risposta, RISPOSTA_VOCE_CAP);
+        if (e != PONTE_OK) emily_stato(emily_rete_testo(e));
+        else {
+            cJSON *x = emily_leggi(risposta, &finale);
+            fatto = x != NULL;
+            cJSON_Delete(x);
+        }
+    }
+    bsp_display_lock(0);
+    if (fatto || finale || !r[0]) {
+        emily_r[0] = 0;
+        emily_sospeso = false;
+        emily_scelta_bloccato(false);
+    } else if (!in_emily) {
+        emily_manda = false;
+        emily_butta_bloccato();
+    } else {
+        emily_scelta_bloccato(true);   // i tasti tornano attivi
+    }
+    emily_manda = false;
+    if (fatto && in_emily) { emily_stato_bloccato("Inviato"); emily_chiedi = true; }
+    bsp_display_unlock();
+}
+
+// L'elenco: le righe si rifanno da capo (le vecchie si cancellano) e si scorre all'ultima.
+static void emily_elenco_ora(char *risposta)
+{
+    emily_chiedi = false;
+    memset(risposta, 0, RISPOSTA_VOCE_CAP);
+    const ponte_esito_t e = ponte_scambia("{\"t\":\"emily_elenco\"}", risposta, RISPOSTA_VOCE_CAP);
+    if (e != PONTE_OK) { emily_stato(emily_rete_testo(e)); return; }
+    bool finale;
+    cJSON *r = emily_leggi(risposta, &finale);
+    if (!r) return;
+    char *riga = heap_caps_malloc(EMILY_TESTO_MAX + 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!riga) { cJSON_Delete(r); emily_stato("Memoria piena"); return; }
+    cJSON *msg = cJSON_GetObjectItemCaseSensitive(r, "msg");
+    const int tutti = cJSON_IsArray(msg) ? cJSON_GetArraySize(msg) : 0;
+    int salta = tutti > EMILY_MAX ? tutti - EMILY_MAX : 0;   // se ne arrivassero di piu', gli ultimi
+    bsp_display_lock(0);
+    if (in_emily) {
+        lv_obj_clean(emily_lista);
+        emily_n = 0;
+        cJSON *m;
+        cJSON_ArrayForEach(m, msg) {
+            if (salta > 0) { salta--; continue; }
+            if (emily_n >= EMILY_MAX) break;
+            cJSON *id = cJSON_GetObjectItemCaseSensitive(m, "id");
+            if (!cJSON_IsNumber(id)) continue;
+            cJSON *tipo = cJSON_GetObjectItemCaseSensitive(m, "tipo");
+            cJSON *testo = cJSON_GetObjectItemCaseSensitive(m, "testo");
+            cJSON *ora = cJSON_GetObjectItemCaseSensitive(m, "ora");
+            cJSON *s = cJSON_GetObjectItemCaseSensitive(m, "s");
+            const bool mio = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "mio"));
+            int k = snprintf(riga, EMILY_TESTO_MAX + 32, "%s %.11s  ", mio ? "Tu" : "Lei", cJSON_IsString(ora) ? ora->valuestring : "");
+            const size_t lung = EMILY_TESTO_MAX + 32 - (size_t)k;
+            if (cJSON_IsString(tipo) && strcmp(tipo->valuestring, "audio") == 0) {
+                const int sec = cJSON_IsNumber(s) && s->valueint > 0 ? s->valueint : 0;
+                snprintf(riga + k, lung, "Vocale %d:%02d", sec / 60, sec % 60);
+            } else {
+                // Solo ASCII stampabile (i caratteri del carattere a schermo); il resto diventa '?', gli a capo spazi.
+                const char *t = cJSON_IsString(testo) ? testo->valuestring : "";
+                size_t j = 0;
+                for (; *t && j < EMILY_TESTO_MAX; t++) {
+                    const unsigned char c = (unsigned char)*t;
+                    riga[k + j++] = c == '\n' || c == '\r' || c == '\t' ? ' ' : c >= 0x20 && c < 0x7F ? (char)c : '?';
+                }
+                riga[k + j] = 0;
+                if (j == 0) snprintf(riga + k, lung, "(messaggio)");
+            }
+            emily_ids[emily_n] = id->valueint;
+            emily_riga_bloccato(emily_n, riga, mio);
+            emily_n++;
+        }
+        if (emily_n == 0) emily_stato_bloccato("Nessun messaggio");
+        else if (strcmp(lv_label_get_text(emily_riga), EMILY_CHIEDO) == 0) emily_stato_bloccato("");
+        lv_obj_update_layout(emily_lista);
+        lv_obj_t *ultima = emily_n ? lv_obj_get_child(emily_lista, emily_n - 1) : NULL;
+        if (ultima) lv_obj_scroll_to_view_recursive(ultima, LV_ANIM_OFF);
+    }
+    bsp_display_unlock();
+    free(riga);
+    cJSON_Delete(r);
+}
+
+// Un messaggio di Emily all'altoparlante, come la risposta letta (suona mentre scarica); BOOT, un tocco o Indietro lo fermano.
+static void emily_ascolta_ora(void)
+{
+    char testa[48];
+    snprintf(testa, sizeof testa, "\"t\":\"emily_audio\",\"id\":%d", (int)emily_suona);
+    ferma_ascolto = false;
+    emily_suona_ora = true;
+    const char *esito = ascolta_audio(testa, true, false);
+    emily_suona_ora = false;
+    emily_suona_chiesto = false;
+    emily_stato(esito && !ascolto_fermato ? esito : "");
+}
+
+// Il vocale per Emily del posto `g` (gia' cominciato da `orecchio`): i pezzi mentre registra, il resto al rilascio, poi Invia
+// e Annulla. Mai voce_spedisci (che va all'assistente) e mai un invio da capo: un errore si dice e si registra di nuovo.
+// Il posto si libera sempre prima di tornare.
+static void emily_registra(registrazione_t *g, char *risposta)
+{
+    if (emily_butta) emily_annulla_ora(risposta);   // l'annullo di prima parte prima del vocale nuovo
+    int16_t *pcm = g->pcm;
+    rete_veloce(true);
+    voce_giro_t giro;
+    const bool aperto = voce_giro_apri_come(&giro, "emily_voce", true);
+    const size_t pezzo_min = (size_t)VOCE_HZ * VOCE_FLUSSO_MIN_MS / 1000;
+    const size_t riserva = (size_t)VOCE_HZ * VOCE_FLUSSO_RISERVA_MS / 1000;
+    const size_t pezzo_max = VOCE_PEZZO_BYTE / 2;   // multiplo di 3
+    size_t inviati = 0;
+    bool flusso = aperto;
+    ponte_esito_t e = PONTE_OK;
+    while (!g->finito) {
+        const size_t pronti = voce_campioni_pronti;
+        if (flusso && pronti >= inviati + pezzo_min + riserva) {
+            size_t lung = pronti - riserva - inviati;
+            if (lung > pezzo_max) lung = pezzo_max;
+            lung -= lung % 3;   // 24 -> 16 kHz senza salti fra un pezzo e l'altro
+            e = voce_giro_pezzo(&giro, pcm + inviati, lung, false, risposta, RISPOSTA_VOCE_CAP);
+            if (e == PONTE_OK) inviati += lung;
+            else flusso = false;   // il giro e' rotto: si dice al rilascio
+            continue;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    __sync_synchronize();
+    const long n = g->n;
+    const char *errore = NULL;
+    if (n < 0) errore = "Microfoni non disponibili: riprova";
+    else if ((uint32_t)n * 1000u / VOCE_HZ < VOCE_MIN_MS) errore = "Troppo breve: tieni premuto BOOT mentre parli";
+    else if (!aperto) errore = "Memoria piena: vocale non preparato";
+    else if (!flusso) errore = emily_rete_testo(e);
+    else {
+        emily_stato("Preparo il vocale...");
+        for (;;) {
+            size_t lung = (size_t)n - inviati;
+            const bool fine = lung <= pezzo_max;
+            if (!fine) lung = pezzo_max;
+            if (fine) memset(risposta, 0, RISPOSTA_VOCE_CAP);
+            e = voce_giro_pezzo(&giro, pcm + inviati, lung, fine, risposta, RISPOSTA_VOCE_CAP);
+            if (e != PONTE_OK) { errore = emily_rete_testo(e); break; }
+            inviati += lung;
+            if (fine) break;
+        }
+    }
+    char r[9];
+    memcpy(r, giro.r, sizeof r);
+    r[8] = 0;
+    if (aperto) voce_giro_chiudi(&giro);
+    libera_posto(g);
+    rete_veloce(false);
+    if (errore) { emily_stato(errore); vibra(250); return; }
+    bool finale;
+    cJSON *x = emily_leggi(risposta, &finale);
+    if (!x) { vibra(250); return; }
+    cJSON *rr = cJSON_GetObjectItemCaseSensitive(x, "r");
+    cJSON *s = cJSON_GetObjectItemCaseSensitive(x, "s");
+    if (cJSON_IsString(rr) && rr->valuestring[0] && strlen(rr->valuestring) < sizeof r) snprintf(r, sizeof r, "%s", rr->valuestring);
+    bsp_display_lock(0);
+    memcpy(emily_r, r, sizeof r);
+    emily_s = cJSON_IsNumber(s) && s->valueint > 0 ? s->valueint : (int)(n / VOCE_HZ);
+    if (in_emily) {
+        emily_sospeso = true;
+        emily_scelta_bloccato(true);
+        emily_stato_bloccato("");
+    } else {
+        emily_butta_bloccato();   // uscito mentre si preparava: si annulla
+    }
+    bsp_display_unlock();
+    cJSON_Delete(x);
+}
+
+// Le richieste della schermata Emily, una per giro di `parla`: true se ne ha fatta una.
+static bool emily_lavoro(char *risposta)
+{
+    // Invia parte anche se nel frattempo si e' usciti: il tocco c'e' stato (fallito, il vocale si annulla).
+    const bool annulla = emily_butta, invia = emily_manda, elenco = in_emily && emily_chiedi;
+    const bool suona = in_emily && emily_suona_chiesto;
+    if (!annulla && !invia && !elenco && !suona) {
+        if (!in_emily) { emily_chiedi = false; emily_suona_chiesto = false; }
+        return false;
+    }
+    voce_occupata = true;   // la wifi si sveglia se il telefono non c'e' (ritocco)
+    audio_in_uso = suona;
+    rete_veloce(true);
+    if (annulla) emily_annulla_ora(risposta);
+    else if (invia) emily_invia_ora(risposta);
+    else if (elenco) emily_elenco_ora(risposta);
+    else emily_ascolta_ora();
+    rete_veloce(false);
+    audio_in_uso = false;
+    memset(risposta, 0, RISPOSTA_VOCE_CAP);
+    return true;
+}
+
 // Il bip di prova del tasto Volume si ferma se BOOT va giu' (lo stesso filtro della lettura: il suonatore qui non gira).
 static bool continua_tono(void) { return !leggi_boot(); }
 
@@ -3516,6 +4018,7 @@ static void parla(void *arg)
             }
             continue;
         }
+        if (!g && emily_lavoro(risposta)) continue;   // schermata Emily (21/12/2026): solo richieste nate da un tocco
         if (!g) {
             // Intanto, se c'e' un messaggio in corso, ne chiede lo stato quando e' il momento.
             // Attesa senza radio (19/12/2026, batteria): a schermo spento e senza telefono la wifi si spegne fra una domanda e
@@ -3546,6 +4049,8 @@ static void parla(void *arg)
         }
         // Da bloccato si registra lo stesso (28/11/2026): e' il PC che sblocca, se il messaggio comincia con la frase.
         // Un messaggio nuovo smette di seguire il precedente: la sua risposta resta nell'app.
+        // Registrato nella schermata Emily (21/12/2026): va solo a Emily, e la risposta da seguire resta quella di prima.
+        if (g->emily) { emily_registra(g, risposta); memset(risposta, 0, RISPOSTA_VOCE_CAP); continue; }
         segui = registra_e_manda(g, risposta);
         if (!segui) rete_veloce(false);
         prossima = adesso_ms() + riprova_voce;
@@ -3658,7 +4163,8 @@ static void veglia(void *arg)
         const int32_t a = ascolto_s;
         if (a >= 0 && a != ascolto_mostrato) {
             if (schermo_spento) accendi_bloccato();
-            lv_label_set_text_fmt(etichetta_messaggio, "Ti ascolto... %ld s\nRilascia BOOT per inviare", (long)a);
+            if (in_emily) lv_label_set_text_fmt(emily_riga, "Registro per Emily... %ld s", (long)a);   // parte solo con Invia
+            else lv_label_set_text_fmt(etichetta_messaggio, "Ti ascolto... %ld s\nRilascia BOOT per inviare", (long)a);
             lv_display_trigger_activity(NULL);
         }
         ascolto_mostrato = a;
