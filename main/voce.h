@@ -79,9 +79,13 @@ typedef struct {
     int16_t *ridotto;     // pezzo a 16 kHz, nella PSRAM
     uint32_t byte_inviati, ms_invio;   // per la banda in salita (telemetria)
     char extra[VOCE_EXTRA_CAP];        // i campi in piu' dell'ultimo pezzo; voce_giro_apri lo lascia vuoto
+    const char *tipo;                  // il campo "t" dei pezzi: "voce", o "emily_voce" (21/12/2026)
 } voce_giro_t;
 // Prepara un giro (id nuovo, JSON per un pezzo da VOCE_PEZZO_BYTE nella PSRAM). false se manca la memoria.
 bool voce_giro_apri(voce_giro_t *g);
+// Come voce_giro_apri ma con un altro "t" (stringa costante) e con `ima` scelto da chi chiama (21/12/2026: il vocale per
+// Emily va sempre in ADPCM a 16 kHz, come vuole il PC).
+bool voce_giro_apri_come(voce_giro_t *g, const char *tipo, bool ima);
 // Manda `campioni` (al massimo VOCE_PEZZO_BYTE / 2) come pezzo successivo del giro; con fine=true aspetta la risposta.
 ponte_esito_t voce_giro_pezzo(voce_giro_t *g, const int16_t *pcm, size_t campioni, bool fine, char *risposta, size_t cap);
 void voce_giro_chiudi(voce_giro_t *g);

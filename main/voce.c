@@ -296,13 +296,19 @@ static size_t riduci(const int16_t *x, size_t n, int16_t *y)
 
 bool voce_giro_apri(voce_giro_t *g)
 {
+    return voce_giro_apri_come(g, "voce", voce_pc_ima);
+}
+
+bool voce_giro_apri_come(voce_giro_t *g, const char *tipo, bool ima)
+{
     memset(g, 0, sizeof *g);
+    g->tipo = tipo;
     // Il pezzo in base64 (4 caratteri ogni 3 byte) dentro il JSON; nella PSRAM, come la busta (rete.c).
     g->cap_json = 4 * ((VOCE_PEZZO_BYTE + 2) / 3) + 160 + VOCE_EXTRA_CAP;
     g->json = heap_caps_malloc(g->cap_json, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!g->json) { ESP_LOGE(TAG, "memoria per il pezzo"); return false; }
-    // ADPCM solo se il PC l'ha annunciato; senza PSRAM per i due buffer, PCM come prima.
-    if (voce_pc_ima) {
+    // ADPCM solo se il PC l'ha annunciato (o se il tipo lo chiede); senza PSRAM per i due buffer, PCM come prima.
+    if (ima) {
         const size_t max = (VOCE_PEZZO_BYTE / 2) * 2 / 3 + 1;
         g->ridotto = heap_caps_malloc(max * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         g->adpcm = heap_caps_malloc(VOCE_ADPCM_BYTE(max), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -334,11 +340,11 @@ ponte_esito_t voce_giro_pezzo(voce_giro_t *g, const int16_t *pcm, size_t campion
         const size_t n = riduci(pcm, campioni, g->ridotto);
         lung = adpcm_codifica(g->ridotto, n, &g->ind, g->adpcm);
         dati = g->adpcm;
-        h = snprintf(g->json, g->cap_json, "{\"t\":\"voce\"%s,\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"cod\":\"ima\",\"n\":%u,\"pcm\":\"",
-                     fine ? g->extra : "", g->r, g->i, fine ? "true" : "false", VOCE_ADPCM_HZ, (unsigned)n);
+        h = snprintf(g->json, g->cap_json, "{\"t\":\"%s\"%s,\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"cod\":\"ima\",\"n\":%u,\"pcm\":\"",
+                     g->tipo, fine ? g->extra : "", g->r, g->i, fine ? "true" : "false", VOCE_ADPCM_HZ, (unsigned)n);
     } else {
-        h = snprintf(g->json, g->cap_json, "{\"t\":\"voce\"%s,\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"pcm\":\"",
-                     fine ? g->extra : "", g->r, g->i, fine ? "true" : "false", VOCE_HZ);
+        h = snprintf(g->json, g->cap_json, "{\"t\":\"%s\"%s,\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"pcm\":\"",
+                     g->tipo, fine ? g->extra : "", g->r, g->i, fine ? "true" : "false", VOCE_HZ);
     }
     if (h < 0 || (size_t)h >= g->cap_json) return PONTE_ERRORE;
     size_t scritti = 0;
