@@ -725,6 +725,69 @@ esp_err_t bsp_touch_new(const bsp_touch_config_t *config, esp_lcd_touch_handle_t
     return esp_lcd_touch_new_i2c_ft5x06(tp_io_handle, &tp_cfg, ret_touch);
 }
 
+/* AGGIUNTA smart-AI (21/12/2026, batteria): touch FT3168 a riposo a schermo spento (components/LEGGIMI.md).
+ * Fonti:
+ * - registro 0xA5 (POWER_MODE): 0 attivo, 1 monitor, 2 standby, 3 hibernate; driver Waveshare Arduino_FT3x68.cpp/.h
+ *   (github.com/waveshareteam/ESP32-S3-Touch-AMOLED-2.06, examples/arduino/libraries/Arduino_DriveBus/src/touch_chip);
+ *   e' FT5x06_ID_G_PMODE in esp_lcd_touch_ft5x06.c 1.1.1 riga 71, che il driver non scrive mai.
+ * - datasheet FT3168 (files.waveshare.com/wiki/common): sleep 10 uA contro 1,5 mA attivo e 30 uA monitor; dal sleep si
+ *   esce col reset, basso almeno 5 ms (Trst), il chip risponde dopo almeno 70 ms (Trsi).
+ * - dopo il reset si riscrivono i registri di touch_ft5x06_init (esp_lcd_touch_ft5x06.c 1.1.1 righe 289-320).
+ * L'interruzione del touch resta spenta durante il riposo (gpio_intr_disable, come esp_lcd_touch.c 1.2.1 riga 326): esp_lvgl_port
+ * 2.9.0 legge il touch a ogni interruzione con ESP_ERROR_CHECK (esp_lvgl_port_touch.c riga 127), e una lettura sul chip a
+ * riposo fermerebbe il firmware. Se al risveglio il chip non risponde, l'interruzione resta spenta: touch muto, niente blocco.
+ * Va chiamata col blocco di LVGL preso. Al risveglio tiene il chiamante circa 90 ms. */
+static bool touch_a_riposo = false;
+
+static esp_err_t touch_scrivi(uint8_t reg, uint8_t val)
+{
+    return esp_lcd_panel_io_tx_param(tp->io, reg, (uint8_t[]){val}, 1);
+}
+
+esp_err_t bsp_touch_sleep(bool sleep)
+{
+    if (tp == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sleep) {
+        if (touch_a_riposo) {
+            return ESP_OK;
+        }
+        ESP_RETURN_ON_ERROR(gpio_intr_disable(BSP_LCD_TOUCH_INT), TAG, "touch: interruzione non spenta");
+        touch_a_riposo = true;
+        esp_err_t ret = touch_scrivi(0xA5, 0x03);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "touch: riposo non riuscito");
+        }
+        return ret;
+    }
+    if (!touch_a_riposo) {
+        return ESP_OK;
+    }
+    esp_err_t ret = ESP_FAIL;
+    for (int prova = 0; prova < 2 && ret != ESP_OK; prova++) {
+        gpio_set_level(BSP_LCD_TOUCH_RST, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level(BSP_LCD_TOUCH_RST, 1);
+        vTaskDelay(pdMS_TO_TICKS(80));
+        ret = touch_scrivi(0x80, 70);
+        ret |= touch_scrivi(0x81, 60);
+        ret |= touch_scrivi(0x82, 16);
+        ret |= touch_scrivi(0x83, 60);
+        ret |= touch_scrivi(0x84, 10);
+        ret |= touch_scrivi(0x85, 20);
+        ret |= touch_scrivi(0x87, 2);
+        ret |= touch_scrivi(0x88, 12);
+        ret |= touch_scrivi(0x89, 40);
+    }
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "touch: risveglio non riuscito, touch spento fino al prossimo tentativo");
+        return ESP_FAIL;
+    }
+    touch_a_riposo = false;
+    return gpio_intr_enable(BSP_LCD_TOUCH_INT);
+}
+
 static lv_display_t *bsp_display_lcd_init(const bsp_display_cfg_t *cfg)
 {
     const uint32_t buffer_size = cfg->buffer_size ? cfg->buffer_size : BSP_LCD_DRAW_BUFF_SIZE;

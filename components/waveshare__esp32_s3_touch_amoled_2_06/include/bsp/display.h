@@ -118,6 +118,18 @@ esp_err_t bsp_display_backlight_off(void);
  */
 esp_err_t bsp_display_sleep(bool sleep);
 
+/**
+ * @brief AGGIUNTA smart-AI (21/12/2026), non nel firmware di fabbrica: touch FT3168 a riposo (hibernate) o sveglio
+ * sleep=true: interruzione del touch spenta, registro 0xA5 = 3; sleep=false: reset (10 ms basso, 80 ms di attesa),
+ * registri di avvio del driver ft5x06 riscritti, interruzione riaccesa (fino a 2 tentativi, circa 90 ms ciascuno).
+ * Dichiarata qui e non in touch.h perche' main la raggiunge gia' da display.h. Da chiamare col blocco di LVGL preso.
+ * @return
+ *      - ESP_OK                On success
+ *      - ESP_ERR_INVALID_STATE Touch not initialized
+ *      - ESP_FAIL              Touch not answering after reset (interrupt left off)
+ */
+esp_err_t bsp_touch_sleep(bool sleep);
+
 #ifdef __cplusplus
 }
 #endif

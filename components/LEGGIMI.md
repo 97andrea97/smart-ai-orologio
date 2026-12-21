@@ -15,7 +15,17 @@ invio) e la memoria interna adatta ai trasferimenti.
 
 Quando Waveshare pubblichera' una versione corretta nel registro, si toglie questa cartella.
 
-## Unica aggiunta nostra (25/11/2026, passo 2 del piano batteria)
+## Aggiunte nostre
+
+### Touch a riposo (21/12/2026, batteria)
+
+`bsp_touch_sleep(bool)` subito dopo `bsp_touch_new` in `esp32_s3_touch_amoled_2_06.c` (dichiarata in
+`include/bsp/display.h`), segnata "AGGIUNTA smart-AI": a schermo spento mette il touch FT3168 in hibernate (registro
+0xA5 = 3) con la sua interruzione spenta; al risveglio reset sul piedino del touch, registri di avvio del driver ft5x06
+riscritti, interruzione riaccesa. Sta qui perche' il pacchetto tiene privato `tp`; il driver `esp_lcd_touch_ft5x06`
+1.1.1 non ha `enter_sleep`. Fonti nel commento della funzione. Se si aggiorna la copia di fabbrica, va riportata.
+
+### Pannello a riposo (25/11/2026, passo 2 del piano batteria)
 
 `bsp_display_sleep(bool)` in fondo a `esp32_s3_touch_amoled_2_06.c` (dichiarata in `include/bsp/display.h`), segnata
 "AGGIUNTA smart-AI": mette a riposo il pannello a schermo spento (DISPOFF e SLPIN; al risveglio SLPOUT, 120 ms, DISPON).

@@ -321,10 +321,10 @@ static void aggiorna_bloccato(void)
 // Il riposo e il risveglio del pannello tengono il blocco di LVGL per circa 120 ms (bsp_display_sleep): per questo il
 // registratore (`orecchio`) non prende mai quel blocco mentre registra (continua_registrazione) e BOOT ascolta subito anche a
 // schermo spento; la fascia "Ti ascolto" la scrive veglia.
-// Il touch resta acceso (dal 29/11/2026 non sveglia piu': il tocco serve solo al velo per non arrivare ai tasti sotto). Metterlo a
-// riposo per risparmiare non si puo' con quello che c'e' qui: il pacchetto della scheda tiene privato il suo handle (`tp` in
-// esp32_s3_touch_amoled_2_06.c) e il driver esp_lcd_touch_ft5x06 non ha enter_sleep; il chip va gia' da solo in scansione rada
-// dopo 2 s senza tocchi.
+// Touch (dal 29/11/2026 non sveglia piu' lo schermo): dal 21/12/2026 (batteria) a riposo a schermo spento con
+// bsp_touch_sleep, aggiunta nostra al pacchetto della scheda (fonti li', components/LEGGIMI.md): hibernate, circa 10 uA contro
+// 30 uA in scansione rada e 1,5 mA se qualcosa lo tocca (al polso). Si sveglia prima del pannello (circa 90 ms in piu'
+// all'accensione); se non risponde lo si scrive nel registro e il touch resta muto fino alla prossima accensione dello schermo.
 // Se il pannello non risponde al comando, lo si scrive nel registro e si va avanti come prima (solo luce a zero).
 #define LUCE_RISERVA_MS 300
 static volatile bool luce_al_ridisegno = false;   // vero fra il risveglio del pannello e la luce accesa
@@ -377,6 +377,7 @@ static void accendi_bloccato(void)
 {
     if (!schermo_spento) return;
     lvgl_lento(false);
+    if (bsp_touch_sleep(false) != ESP_OK) ESP_LOGW(TAG, "touch: risveglio non riuscito");
     if (bsp_display_sleep(false) != ESP_OK) ESP_LOGW(TAG, "pannello: risveglio non riuscito");
     lv_display_enable_invalidation(NULL, true);
     lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
@@ -398,6 +399,7 @@ static void spegni_bloccato(void)
     bsp_display_backlight_off();
     lv_display_enable_invalidation(NULL, false);
     if (bsp_display_sleep(true) != ESP_OK) ESP_LOGW(TAG, "pannello: riposo non riuscito");
+    if (bsp_touch_sleep(true) != ESP_OK) ESP_LOGW(TAG, "touch: riposo non riuscito");
     lvgl_lento(true);
     acceso_ms += adesso_ms() - acceso_dal;
     spento_dal_ms = adesso_ms();
