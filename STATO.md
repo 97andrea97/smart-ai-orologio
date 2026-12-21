@@ -1,5 +1,15 @@
 # Orologio, stato
 
+21/12/2026: schermata Emily (chat privata)
+- Fatto (main.c, voce.c, voce.h): tasto Emily nelle Impostazioni, subito sotto Indietro. La schermata ha Indietro e titolo, le righe "Lei/Tu gg/mm hh:mm  testo" (vocali: "Vocale m:ss"), il vocale da inviare con Invia e Annulla, una riga di stato in fondo. Protocollo del PC: emily_elenco, emily_audio, emily_voce, emily_invia, emily_annulla.
+- Fatto: si chiede l'elenco solo all'apertura e dopo un invio riuscito; niente richieste in sottofondo, niente vibrazione o avviso per i messaggi nuovi. Radio come sempre (ritocco non cambiato: Bluetooth gia' acceso a schermo acceso, wifi solo durante lo scambio via voce_occupata).
+- Fatto: un tocco su una riga la fa sentire (emily_audio in ADPCM, stesso percorso della risposta letta, ascolta_audio); BOOT, un altro tocco o Indietro la fermano. BOOT mentre suona ferma e basta.
+- Fatto: BOOT tenuto premuto nella schermata registra un vocale per Emily (posto con emily = true): pezzi emily_voce in ADPCM 16 kHz mentre registra (voce_giro_apri_come), il resto al rilascio, poi "Vocale di N s" con Invia e Annulla. Mai voce_spedisci, mai all'assistente, mai un invio da capo. emily_invia parte solo dal tocco su Invia, una volta; un errore va sulla riga e si ritocca. Annulla, o l'uscita con un vocale in sospeso, manda emily_annulla una volta. Un vocale alla volta: "Prima Invia o Annulla il vocale".
+- Fatto: memoria nella PSRAM come prima (buffer della risposta di parla, RISPOSTA_AUDIO_CAP per l'audio); le righe sono oggetti LVGL cancellati all'uscita, al piu' 8 messaggi da 400 caratteri.
+- Non fatto: compilazione locale (ESP-IDF non c'e' su questo PC, firme controllate a mano); SenseCAP non toccato.
+- Rischi: dopo "Nessuna risposta" su Invia il vocale puo' essere gia' arrivato: un secondo tocco lo manda due volte se il PC non riconosce lo stesso r; con un vocale aperto che si chiude male (errore a meta') il PC deve scartare il giro da solo; durante Emily una risposta dell'assistente attesa da prima puo' ancora leggersi da sola.
+- Da provare sul vero: elenco con chat spenta e senza telefono; ascolto e stop con BOOT; vocale, Invia, "Inviato" ed elenco nuovo; Annulla e uscita con vocale in sospeso; altezza della lista con Invia e Annulla visibili.
+
 21/12/2026: tasti in alto, wifi col motivo, voce via Bluetooth
 - Fatto (main.c, voce.c, voce.h): sulla riga dell'ora, che da sbloccato va a sinistra (x 30), tre tasti 56 x 46 a x 176, 246 e 316 (14 px fra l'uno e l'altro, 38 px dal bordo destro): freccia Aggiornami (LV_SYMBOL_REFRESH, stessa funzione), altoparlante che ferma la lettura senza ripresa (ferma_ascolto; per riascoltare si tocca la freccia), rotella delle Impostazioni. Pausa tolta con voce_in_pausa, pausa_dal e PAUSA_MAX_MS (voce_in_pausa la scriveva solo Pausa). Velocita' di lettura e Silenzioso (prima icona in alto) ora nelle Impostazioni; la velocita' resta in NVS.
 - Fatto: nel pannello della risposta la stessa coppia freccia e altoparlante, in fondo come prima, senza la velocita'. Non e' salita sulla riga dell'ora: agisce sulla risposta aperta, non sul riepilogo, e in alto ci sarebbero due frecce con due significati.
