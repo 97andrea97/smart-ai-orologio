@@ -387,7 +387,7 @@ static void ridisegnato(lv_event_t *e)   // evento del display, nel compito di L
 // Dal 20/12/2026 (risvegli, misura a580482: 12 al secondo) anche timer_conferma (ogni 500 ms) si ferma a schermo spento: rimette
 // solo le scritte "Si'" scadute, e lo fa al primo giro dopo l'accensione. All'accensione il compito di LVGL si sveglia subito
 // (lvgl_port_task_wake), senza aspettare la fine del suo sonno.
-#define LVGL_SONNO_MAX_MS 10000   // task_max_sleep_ms del pacchetto (era 500); a schermo acceso il ridisegno lo sveglia ogni 33 ms
+#define LVGL_SONNO_MAX_MS 500   // valore del pacchetto: 10 s rendeva il tocco lento e scattoso a schermo acceso
 static lv_timer_t *conferma_timer = NULL;   // timer_conferma, creato in disegna()
 
 static void lvgl_lento(bool si)
@@ -420,7 +420,7 @@ static void accendi_bloccato(void)
 {
     if (!schermo_spento) return;
     lvgl_lento(false);
-    if (bsp_touch_sleep(false) != ESP_OK) ESP_LOGW(TAG, "touch: risveglio non riuscito");
+    // Touch lasciato senza hibernate/reset (22/12/2026): il reset con registri FT5x06 generici rallentava e alterava il tocco per ~0,05 mA.
     if (bsp_display_sleep(false) != ESP_OK) ESP_LOGW(TAG, "pannello: risveglio non riuscito");
     lv_display_enable_invalidation(NULL, true);
     lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
@@ -442,7 +442,6 @@ static void spegni_bloccato(void)
     bsp_display_backlight_off();
     lv_display_enable_invalidation(NULL, false);
     if (bsp_display_sleep(true) != ESP_OK) ESP_LOGW(TAG, "pannello: riposo non riuscito");
-    if (bsp_touch_sleep(true) != ESP_OK) ESP_LOGW(TAG, "touch: riposo non riuscito");
     lvgl_lento(true);
     acceso_ms += adesso_ms() - acceso_dal;
     spento_dal_ms = adesso_ms();
@@ -2668,16 +2667,35 @@ static void aggiorna_da(cJSON *r, bool ok, const char *motivo)
     if (!cJSON_IsString(u) || !cJSON_IsNumber(d) || d->valuedouble < 1 || !cJSON_IsString(s)) {
         errore_msg("aggiorna", "Aggiornamento: risposta del PC non valida"); vibra(250); return;
     }
-    messaggio("Scarico l'aggiornamento...");
+    messaggio("Collego la wifi per scaricare...");
     ponte_chiudi();   // lo scaricamento apre la sua connessione, e la memoria (AES, PSRAM) e' scarsa (LEZIONI_OROLOGIO.md)
     scarico_in_corso = true;
     // Col telefono collegato o con la wifi spenta dalle Impostazioni (07 e 08/12/2026): l'aggiornamento si scarica sempre dalla
     // wifi, accesa per l'occasione (rete_forza) e rilasciata a ogni uscita, poi ritocco la rispegne.
-    if (!rete_forza(true) || !rete_attendi(60000)) {
+    bool wifi_ok = rete_forza(true);
+    if (wifi_ok) {
+        const uint32_t inizio = adesso_ms();
+        const char *ultimo_prob = NULL;
+        wifi_ok = false;
+        while ((int32_t)(adesso_ms() - inizio) < 35000) {
+            if (rete_attendi(1000)) { wifi_ok = true; break; }
+            const char *prob = rete_problema();
+            if (prob && prob != ultimo_prob) {
+                ultimo_prob = prob;
+                snprintf(riga, sizeof riga, "Wifi: %.72s", prob);
+                messaggio(riga);
+            }
+        }
+    }
+    if (!wifi_ok) {
+        const char *prob = rete_problema();
         scarico_in_corso = false;
         rete_forza(false);
-        errore_msg("aggiorna", "Aggiornamento: serve la wifi"); vibra(250); return;
+        if (prob) snprintf(riga, sizeof riga, "Aggiornamento: %.72s", prob);
+        else snprintf(riga, sizeof riga, "Aggiornamento: wifi non collegata (hotspot a 2,4 GHz?)");
+        errore_msg("aggiorna", riga); vibra(250); return;
     }
+    messaggio("Scarico l'aggiornamento...");
     aggiorna_esito_t e = aggiorna_scarica(u->valuestring, (size_t)d->valuedouble, s->valuestring, avanzamento);
     scarico_in_corso = false;
     rete_forza(false);
@@ -4209,6 +4227,7 @@ static void veglia(void *arg)
             spegni_con_pwr();   // torna solo se lo spegnimento non e' riuscito
         }
         if (pwr && pwr_lungo_ms && adesso_ms() - pwr_lungo_ms < PWR_LUNGO_IGNORA_MS) pwr = false;
+        if (pwr && schermo_spento) processore_veloce(true);   // risveglio schermo subito a 240 MHz
         bsp_display_lock(0);
         if (pwr && !schermo_spento) spegni_bloccato();
         // Solo PWR riaccende lo schermo (29/11/2026).
@@ -4290,7 +4309,7 @@ static int telefono_tentativi, telefono_prossimo;
 // Controllo periodico e Bluetooth a riposo (19/12/2026, ritocco). Solo `ritocco`.
 #define CONTROLLO_OGNI_MS            (60u * 60u * 1000u)   // Risparmio: un'ora (In ascolto: RICHIESTE_SPENTO_OGNI_MS, 15 minuti)
 #define CONTROLLO_ATTESA_TELEFONO_MS 20000   // quanto aspettare che il telefono si ricolleghi prima di accendere la wifi
-#define CONTROLLO_MASSIMO_MS         90000   // senza rete ne' telefono il controllo si arrende (la wifi aspetta fino a un minuto)
+#define CONTROLLO_MASSIMO_MS         35000   // senza rete ne' telefono il controllo si arrende presto (risparmio batteria)
 #define CONTROLLO_DURATA_MS          20000   // dopo la domanda: le risposte, il "visto" e la telemetria possono ancora partire
 #define TELEFONO_RIPOSO_DOPO_MS      30000   // dopo lo spegnimento dello schermo il Bluetooth resta acceso ancora 30 s
 static uint32_t controllo_ms, controllo_dal;   // l'ultimo controllo fatto; quello in corso (0 = nessuno)
@@ -4397,7 +4416,9 @@ static void ritocco(void *arg)
         if (controllo_dal) {
             const uint32_t da = t - controllo_dal;
             const bool aspetta_telefono = telefono_visto && !telefono_pronto() && da < CONTROLLO_ATTESA_TELEFONO_MS;
-            if (!aspetta_telefono) controllo_wifi = true;
+            if (!aspetta_telefono && rete_attiva()) controllo_wifi = true;
+            const uint32_t da_wifi = telefono_visto ? CONTROLLO_ATTESA_TELEFONO_MS + 10000u : 10000u;
+            const bool wifi_a_vuoto = !aspetta_telefono && (!rete_attiva() || (da >= da_wifi && rete_problema() != NULL));
             if (in_linea_rete() && !voce_occupata) {
                 controllo_fino_ms = t + CONTROLLO_DURATA_MS;
                 controllo_ms = t;
@@ -4405,7 +4426,7 @@ static void ritocco(void *arg)
                 punto_chiesto_ms = t;
                 spedisci("{\"t\":\"punto\"}");
                 spedisci("{\"t\":\"richieste\"}");
-            } else if (da >= CONTROLLO_MASSIMO_MS || !sbloccato) {
+            } else if (wifi_a_vuoto || da >= CONTROLLO_MASSIMO_MS || !sbloccato) {
                 controllo_ms = t;   // niente rete ne' telefono: si riprova al prossimo intervallo
                 controllo_dal = 0;
             }

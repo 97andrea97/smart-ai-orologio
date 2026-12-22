@@ -1,5 +1,12 @@
 # Orologio, stato
 
+22/12/2026 (secondo giro): reattivita' tocco/schermo, messaggi OTA e controllo periodico breve
+- Fatto (main.c):
+  - Tolto hibernate/reset del touch a schermo spento (`bsp_touch_sleep`, aggiunto il 21/12 per ~0,05 mA ma mai provato sul vero: riscriveva registri FT5x06 generici sull'FT3168 alterando sensibilita' e risposta al tocco); riportato `LVGL_SONNO_MAX_MS` a 500 ms (da 10 s, che rendeva il tocco lento) e portato il processore a 240 MHz prima del risveglio schermo (`veglia`).
+  - `aggiorna_da`: scrive "Collego la wifi per scaricare..." prima di aspettare la wifi (non "Scarico l'aggiornamento..."), mostra subito `rete_problema()` durante l'attesa (max 35 s) e nell'errore finale.
+  - Controllo periodico a schermo spento: `CONTROLLO_MASSIMO_MS` ridotto da 90 s a 35 s, chiusura immediata se la wifi e' spenta nelle Impostazioni e il telefono non arriva (`!aspetta_telefono && !rete_attiva()`), oppure dopo 10 s di wifi se `rete_problema()` segnala hotspot non trovato (niente piu' 90 s di scansioni a vuoto).
+- Non fatto: compilazione locale (ESP-IDF assente su questo PC, firme controllate a mano); pubblicazione su GitHub in attesa del si' scritto e impronta sul telefono; Watcher non toccato.
+
 22/12/2026: collegamento esplicito, Aggiornami, "Leggo il riepilogo..." e altoparlante
 - Fatto (main.c, rete.h, rete.c, telefono.c):
   - Altoparlante in alto sincronizzato con Suono (`voce_attiva_ora = !voce_silenziata && modalita == MODALITA_VOLUME`): prima mostrava l'altoparlante acceso anche con `Suono: Vibrazione` (default), quindi non leggeva nulla da solo. Un tocco sull'altoparlante da spento imposta `Suono: Volume` in NVS e spegne Silenzioso sul PC se acceso; cambiare `Suono` nelle Impostazioni aggiorna subito l'icona.
