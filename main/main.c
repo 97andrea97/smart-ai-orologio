@@ -301,16 +301,19 @@ static bool in_linea_rete(void) { return rete_fase() == RETE_COLLEGATA || telefo
 static void aggiorna_bloccato(void)
 {
     // 13/12/2026: un'icona per via, solo se davvero collegata (wifi: una rete qualsiasi; Bluetooth: telefono abbinato e in
-    // ascolto). Senza nessuna delle due, "scollegato".
-    const bool wifi = rete_fase() == RETE_COLLEGATA, bt = telefono_pronto();
+    // ascolto). Senza nessuna delle due, stato esplicito (wifi in collegamento/errore, BT non pronto, scollegato).
+    const rete_fase_t f = rete_fase();
+    const bool wifi = f == RETE_COLLEGATA, bt = telefono_pronto();
+    const char *prob = rete_problema();
+    const char *manc = telefono_mancante();
     const char *r = wifi && bt ? LV_SYMBOL_WIFI "  " LV_SYMBOL_BLUETOOTH : wifi ? LV_SYMBOL_WIFI : bt ? LV_SYMBOL_BLUETOOTH
-                  : rete_fase() == RETE_IN_COLLEGAMENTO ? "" : "scollegato";
+                  : f == RETE_IN_COLLEGAMENTO ? (prob ? "wifi: errore" : "wifi...")
+                  : manc ? "BT non pronto" : "scollegato";
     char batt[16] = "--%";
     if (batt_percento >= 0) snprintf(batt, sizeof batt, "%d%%%s", batt_percento, batt_in_carica ? "+" : "");
     // 21/12/2026: con la radio wifi accesa si dice anche perche' (wifi_motivo, scritto da `ritocco`).
-    const rete_fase_t f = rete_fase();
     const char *m = wifi_motivo;
-    if ((f == RETE_IN_COLLEGAMENTO || f == RETE_COLLEGATA) && m)
+    if ((f == RETE_IN_COLLEGAMENTO || f == RETE_COLLEGATA) && m && !(f == RETE_IN_COLLEGAMENTO && prob))
         lv_label_set_text_fmt(etichetta_stato, "%s   %s  wifi: %s", batt, r, m);
     else lv_label_set_text_fmt(etichetta_stato, "%s   %s", batt, r);
     bool bassa = batt_percento >= 0 && batt_percento <= BATTERIA_BASSA_PERCENTO && !batt_in_carica;
@@ -555,6 +558,8 @@ static const char *nome_modalita(int k)
 
 // Tasto della modalita' del suono, nelle Impostazioni (callback di LVGL, blocco gia' preso): la successiva, salvata subito. Il
 // segno: niente in Silenzioso, una vibrazione in Vibrazione, una breve in Volume (che poi si sente).
+static void silenzio_icona_bloccato(void);
+
 static void tocco_modalita(lv_event_t *e)
 {
     (void)e;
@@ -562,13 +567,14 @@ static void tocco_modalita(lv_event_t *e)
     modalita = k;
     memoria_imposta_modalita(k);
     lv_label_set_text_fmt(tasto_modalita_testo, "Suono: %s", nome_modalita(k));
+    silenzio_icona_bloccato();
     if (k == MODALITA_VIBRAZIONE) vibra(90);
     else if (k == MODALITA_VOLUME) vibra(30);
 }
 
 static const char *nome_consumo(int k)
 {
-    return k == CONSUMO_IN_ASCOLTO ? "In ascolto" : "Risparmio";
+    return k == CONSUMO_IN_ASCOLTO ? "Ascolto 15m" : "Risparmio 1h";
 }
 
 // Tasto della modalita' di consumo, nelle Impostazioni (callback di LVGL, blocco gia' preso): l'altra, salvata subito. Una
@@ -619,7 +625,7 @@ static char punto_id_ascolta[33];
 // Aggiornami con un riepilogo vecchio (21/12/2026): il PC risponde senza_audio perche' l'id chiesto non e' piu' il suo punto
 // (orologio_voce.mjs, audio). Allora si chiede il punto nuovo e, se arriva entro PUNTO_RILEGGI_MS con un id diverso, lo si
 // legge una volta sola. `punto_rileggi_dal` (0 = no) e l'id vecchio li scrive `parla`, li legge e azzera il dialogo.
-#define PUNTO_RILEGGI_MS 20000
+#define PUNTO_RILEGGI_MS 35000
 static volatile uint32_t punto_rileggi_dal = 0;
 static char punto_rileggi_id[33];
 static volatile bool punto_ritentato = false;   // la prossima lettura del punto e' gia' il secondo tentativo
@@ -642,28 +648,39 @@ static void aggiorna_tasti_voce_bloccato(void)
     if (tasto_velocita_testo) lv_label_set_text_fmt(tasto_velocita_testo, "Velocita' lettura: %s", VELOCITA_SCRITTA[velocita]);
 }
 
-static bool punto_ha_voce(void);   // dalla schermata dell'assistente, piu' sotto
+static bool spedisci(const char *json);
 
-// L'attesa di Aggiornami finita senza il riepilogo nuovo (tempo scaduto o errore): si legge quello sullo schermo.
+// L'attesa di Aggiornami finita senza risposta: si segnala l'errore invece di restare fermi.
 static void punto_aggiorna_scaduto(void)
 {
     if (!punto_aggiorna_dal) return;
     punto_aggiorna_dal = 0;
-    if (punto_ha_voce()) punto_ascolta_richiesta = true;
+    stato_voce("Riepilogo non aggiornato: controlla il collegamento", false);
 }
 
 static void tocco_ripeti(lv_event_t *e)
 {
     const int q = (int)(intptr_t)lv_event_get_user_data(e);
     if (q == QUALE_PUNTO) {
-        if (!punto_ha_voce()) return;
-        if (in_linea_rete()) {   // prima il riepilogo nuovo, poi la voce (punto_ricevi)
-            punto_aggiorna_dal = adesso_ms() | 1;
-            punto_da_chiedere = true;
-            sveglia_compiti();
-        } else {
-            punto_ascolta_richiesta = true;   // senza collegamento: quello sullo schermo, il PC dira' se non c'e'
+        if (leggendo) ferma_ascolto = true;
+        if (!telefono_pronto() && !rete_attiva()) {
+            const char *m = telefono_mancante();
+            lv_label_set_text(etichetta_messaggio, m ? m : "Bluetooth non collegato e wifi spenta");
+            vibra(250);
+            return;
         }
+        punto_aggiorna_dal = adesso_ms() | 1;
+        punto_da_chiedere = false;
+        lv_label_set_text(etichetta_messaggio, in_linea_rete() ? "Aggiorno il riepilogo..." : "Collego la wifi per aggiornare...");
+        if (!spedisci("{\"t\":\"punto\"}")) {
+            punto_aggiorna_dal = 0;
+            lv_label_set_text(etichetta_messaggio, "Occupato: riprova fra un attimo");
+            vibra(250);
+            return;
+        }
+        sveglia_compiti();
+        vibra(30);
+        return;
     } else {
         if (!ascoltabile) return;
         ascolta_richiesta = true;
@@ -673,7 +690,6 @@ static void tocco_ripeti(lv_event_t *e)
 }
 
 static void tocco_silenzio(lv_event_t *e);    // piu' sotto, col resto del Silenzioso
-static void silenzio_icona_bloccato(void);
 
 // L'altoparlante (21/12/2026, al posto di Pausa; chiarito dal proprietario lo stesso giorno): durante una lettura la ferma, senza
 // ripresa (per riascoltare la freccia); fuori da una lettura passa fra voce (gli aggiornamenti si leggono da soli) e silenzioso
@@ -1274,15 +1290,19 @@ static volatile bool voce_silenziata = false;
 static volatile bool silenzio_attesa = false;   // un tocco e' partito e la sua risposta non e' arrivata: un `sil` piu' vecchio non conta
 static volatile bool silenzio_prima = false;    // lo stato di prima del tocco, a cui si torna in errore
 
-// La scritta dallo stato (dal 21/12/2026 una voce delle Impostazioni, non piu' un'icona). Col blocco di LVGL preso.
+// La voce suona davvero solo se Silenzioso sul PC e' spento E Suono sull'orologio e' Volume.
+static bool voce_attiva_ora(void) { return !voce_silenziata && modalita == MODALITA_VOLUME; }
+
+// L'icona dell'altoparlante riflette se l'orologio parla davvero (voce_attiva_ora), non il solo flag del PC. Col blocco preso.
 static void silenzio_icona_bloccato(void)
 {
+    const bool accesa = voce_attiva_ora();
     for (int q = 0; q < 2; q++) {
         lv_obj_t *s = tasti_voce[q].ferma ? lv_obj_get_child(tasti_voce[q].ferma, 0) : NULL;
-        if (s) lv_label_set_text(s, voce_silenziata ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+        if (s) lv_label_set_text(s, accesa ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
     }
     if (!tasto_silenzio_testo) return;
-    lv_label_set_text(tasto_silenzio_testo, voce_silenziata ? "Voce AI: silenziosa" : "Voce AI: attiva");
+    lv_label_set_text(tasto_silenzio_testo, accesa ? "Voce AI: attiva" : "Voce AI: silenziosa");
 }
 
 // Dal dialogo (blocco di LVGL non preso): nuovo stato e icona; `chiudi_attesa` chiude l'attesa del tocco.
@@ -1295,13 +1315,25 @@ static void silenzio_imposta(bool si, bool chiudi_attesa)
     bsp_display_unlock();
 }
 
-// Callback di LVGL (blocco gia' preso): il contrario dello stato di ora, subito sull'icona. Un secondo tocco prima della risposta
-// del PC non conta (due messaggi in volo darebbero uno stato incerto).
+// Callback di LVGL (blocco gia' preso): se la voce qui e' spenta (Silenzioso sul PC o Suono != Volume) la accende davvero,
+// portando Suono a Volume e togliendo Silenzioso sul PC se serve; se e' accesa la spegne. Un secondo tocco in volo non conta.
 static void tocco_silenzio(lv_event_t *e)
 {
     (void)e;
     if (silenzio_attesa) return;
-    const bool nuovo = !voce_silenziata;
+    const bool accendi = !voce_attiva_ora();
+    if (accendi && modalita != MODALITA_VOLUME) {
+        modalita = MODALITA_VOLUME;
+        memoria_imposta_modalita(MODALITA_VOLUME);
+        if (tasto_modalita_testo) lv_label_set_text_fmt(tasto_modalita_testo, "Suono: %s", nome_modalita(MODALITA_VOLUME));
+        if (!voce_silenziata) {
+            silenzio_icona_bloccato();
+            lv_label_set_text(etichetta_messaggio, "Voce accesa");
+            vibra(30);
+            return;
+        }
+    }
+    const bool nuovo = !accendi;
     char json[40];
     snprintf(json, sizeof json, "{\"t\":\"silenzioso\",\"v\":%d}", nuovo ? 1 : 0);
     silenzio_prima = voce_silenziata;
@@ -1316,6 +1348,7 @@ static void tocco_silenzio(lv_event_t *e)
     // 13/12/2026: zittire ferma anche la lettura in corso, come Ripeti.
     if (nuovo && leggendo) ferma_ascolto = true;
     silenzio_icona_bloccato();
+    lv_label_set_text(etichetta_messaggio, nuovo ? "Voce spenta" : "Voce accesa");
     vibra(30);
 }
 
@@ -1437,14 +1470,6 @@ static void tocco_superata(lv_event_t *e)
 }
 
 static void scelta_riaccendi(void);   // piu' sotto: dopo un rifiuto del PC la domanda torna rispondibile
-
-// Il punto a schermo si puo' ascoltare con Aggiornami: dal 16/12/2026 (app 202) il PC prepara l'audio al momento se manca.
-static bool punto_ha_voce(void)
-{
-    if (!punto || !punto->id[0]) return false;
-    snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
-    return true;
-}
 
 static lv_obj_t *scritta_punto(lv_obj_t *genitore, const lv_font_t *f, uint32_t colore)
 {
@@ -1600,7 +1625,7 @@ static void disegna_punto_bloccato(void)
     memset(p_riga, 0, sizeof p_riga);
     memset(p_fila, 0, sizeof p_fila);
     memset(p_risp, 0, sizeof p_risp);
-    abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->id[0] != 0);
+    abilita(tasti_voce[QUALE_PUNTO].ripeti, true);
     if (tasto_motore) visibile(tasto_motore, punto->loc || punto->cl);   // nelle Impostazioni (03/12/2026)
     scrivi_motore_bloccato();
     scrivi_limiti_bloccato();
@@ -1672,12 +1697,17 @@ static void scelta_riaccendi(void)
 // annuncia (quella risposta si e' appena sentita o vista) e l'id conta come gia' annunciato.
 // Il punto non e' arrivato (11/12/2026): finche' non se n'e' mai disegnato uno, al posto di "Chiedo al PC..." il motivo,
 // cosi' la schermata non resta ferma senza dire perche'. Un punto gia' disegnato resta com'e'.
+static char punto_stato_mostrato[128];
+
 static void punto_non_arrivato(const char *testo)
 {
-    if (!sezioni || disegnato_id[0]) return;
+    if (!sezioni || !testo) return;
     bsp_display_lock(0);
-    lv_obj_clean(sezioni);
-    lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), testo);
+    if (!disegnato_id[0] && strcmp(punto_stato_mostrato, testo) != 0) {
+        snprintf(punto_stato_mostrato, sizeof punto_stato_mostrato, "%s", testo);
+        lv_obj_clean(sezioni);
+        lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), testo);
+    }
     bsp_display_unlock();
 }
 
@@ -1800,14 +1830,23 @@ static void punto_ricevi(const cJSON *r)
     }
     const bool pannello_aperto = !lv_obj_has_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
     bsp_display_unlock();
-    // Aggiornami (21/12/2026): il riepilogo appena arrivato, nuovo o uguale, si legge subito.
+    // Aggiornami (21/12/2026): il riepilogo appena arrivato, nuovo o uguale, si legge subito (se non e' muto).
     const uint32_t ad = punto_aggiorna_dal;
     if (ad) {
         punto_aggiorna_dal = 0;
-        if (adesso_ms() - ad < PUNTO_RILEGGI_MS && punto->id[0]) {
+        if (adesso_ms() - ad < PUNTO_RILEGGI_MS) {
+            if (!punto->id[0]) {
+                stato_voce("Aggiornato: niente di nuovo", false);
+                return;
+            }
+            if (voce_silenziata) {
+                stato_voce("Aggiornato (voce spenta)", false);
+                return;
+            }
             snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
             snprintf(punto_annunciato, sizeof punto_annunciato, "%s", punto->id);   // non lo rilegge anche da solo
             punto_ascolta_richiesta = true;
+            sveglia_compiti();
             return;
         }
     }
@@ -1820,6 +1859,7 @@ static void punto_ricevi(const cJSON *r)
             snprintf(punto_annunciato, sizeof punto_annunciato, "%s", punto->id);   // non lo rilegge anche da solo
             punto_ritentato = true;
             punto_ascolta_richiesta = true;
+            sveglia_compiti();
             return;
         }
         stato_voce("Il PC non ha la voce pronta: riprova fra poco", false);   // stesso id o troppo tardi: l'errore di prima
@@ -1832,6 +1872,7 @@ static void punto_ricevi(const cJSON *r)
     if (modalita == MODALITA_VOLUME && !voce_silenziata) {
         snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
         punto_ascolta_richiesta = true;
+        sveglia_compiti();
     } else if (modalita == MODALITA_VOLUME) {
         vibra(90);   // voce silenziata dal tasto: avvisa solo la vibrazione
     } else if (modalita == MODALITA_VIBRAZIONE) {
@@ -2507,7 +2548,7 @@ static void disegna(void)
     tasto_ingranaggio = tasto_alto(schermo, FILA_ALTA_X0 + 2 * FILA_ALTA_PASSO, LV_SYMBOL_SETTINGS, false, tocco_impostazioni, 0);
     tasti_voce[QUALE_PUNTO].ripeti = tasto_aggiorna;
     tasti_voce[QUALE_PUNTO].ferma = tasto_ferma;
-    abilita(tasto_aggiorna, false);
+    abilita(tasto_aggiorna, true);
     silenzio_icona_bloccato();
 
     etichetta_messaggio = lv_label_create(schermo);
@@ -2791,7 +2832,8 @@ static void dialogo(void *arg)
         // si dice. L'esito dello scambio, o il suo errore, prende poi il posto di questa riga.
         // Le richieste che l'orologio fa da solo (il punto e il suo "visto", le richieste di approvazione) non scrivono ne'
         // vibrano: ogni 30 s, senza rete, sarebbero un errore che nessuno ha chiesto.
-        const bool di_fondo = strstr(r.json, "\"punto\"") || strstr(r.json, "\"punto_visto\"") || strstr(r.json, "\"richieste\"")
+        const bool punto_chiesto_ora = strstr(r.json, "\"punto\"") != NULL && (punto_aggiorna_dal != 0 || punto_rileggi_dal != 0);
+        const bool di_fondo = (strstr(r.json, "\"punto\"") && !punto_chiesto_ora) || strstr(r.json, "\"punto_visto\"") || strstr(r.json, "\"richieste\"")
                               || strstr(r.json, "\"approvatore\"");
         // Batteria (19/12/2026): una richiesta di fondo non riaccende mai la wifi da sola, salvo nel controllo periodico (ritocco).
         // Senza wifi collegata ne' telefono si lascia cadere in silenzio: punto, richieste e approvatore tornano al giro dopo; il
@@ -2827,7 +2869,11 @@ static void dialogo(void *arg)
         else {
             if (strstr(r.json, "\"silenzioso\"")) silenzio_imposta(silenzio_prima, true);   // rete o ponte: l'icona torna com'era
             if (!di_fondo) { errore_msg(origine_di(r.json), ponte_esito_testo(e)); vibra(250); }
-            else if (strstr(r.json, "\"punto\"")) { punto_non_arrivato(ponte_esito_testo(e)); punto_aggiorna_scaduto(); }
+            if (strstr(r.json, "\"punto\"")) {
+                punto_non_arrivato(ponte_esito_testo(e));
+                punto_aggiorna_dal = 0;
+                punto_rileggi_dal = 0;
+            }
         }
         if (forzata_qui) { rete_forza(false); wifi_per_aggiorna = false; }   // errore, rifiuto, gia' aggiornato: la wifi torna spenta
         memset(&r, 0, sizeof r);
@@ -3025,13 +3071,16 @@ static const char *ascolta_audio(const char *testa, bool chiedi_ima, bool con_ve
         // dopo il primo tentativo fallito la fascia dice perche' e che si riprova, invece di restare su "Leggo...".
         ponte_esito_t e = PONTE_ERRORE;
         for (int t = 0; t < 2 && e != PONTE_OK; t++) {
+            if (ferma_ascolto || ascolto_fermato || gpio_get_level(TASTO_BOOT) == 0) { ascolto_fermato = true; break; }
             if (t > 0) {
                 char riga[FASCIA_MAX_CAR + 1];
                 snprintf(riga, sizeof riga, "%.50s. Riprovo...", ponte_esito_testo(e));
                 stato_voce(riga, false);
             }
             e = ponte_scambia(json, buf, RISPOSTA_AUDIO_CAP);
+            if (e == PONTE_SENZA_RETE || e == PONTE_PC_SPENTO || e == PONTE_NON_ABBINATO || e == PONTE_RIFIUTATO) break;
         }
+        if (ascolto_fermato) break;
         if (e != PONTE_OK) { esito = ponte_esito_testo(e); break; }
         cJSON *r = cJSON_Parse(buf);
         cJSON *p = r ? cJSON_GetObjectItemCaseSensitive(r, "pcm") : NULL;
@@ -3159,15 +3208,25 @@ static void ascolta_punto(const char *id)
     ferma_ascolto = false;
     const bool ritentato = punto_ritentato;
     punto_ritentato = false;
-    stato_voce("Leggo il riepilogo...", false);
+    if (!telefono_pronto() && !rete_attiva()) {
+        const char *m = telefono_mancante();
+        stato_voce(m ? m : "Bluetooth non collegato e wifi spenta", true);
+        return;
+    }
+    stato_voce(in_linea_rete() ? "Leggo il riepilogo..." : "Collego la wifi per leggere...", false);
     const char *esito = ascolta_risposta(id);
     // senza_audio: l'id del punto sullo schermo non e' piu' quello del PC (21/12/2026). Si chiede il nuovo e lo legge
-    // punto_ricevi, una volta sola; nessuna radio in piu': e' la richiesta che `ritocco` farebbe comunque.
+    // punto_ricevi, una volta sola.
     if (esito && !ritentato && strstr(esito, "voce pronta")) {
         snprintf(punto_rileggi_id, sizeof punto_rileggi_id, "%s", id);
         punto_rileggi_dal = adesso_ms() | 1;
-        punto_da_chiedere = true;
         stato_voce("Riepilogo cambiato: prendo il nuovo e lo leggo", false);
+        if (!spedisci("{\"t\":\"punto\"}")) {
+            punto_rileggi_dal = 0;
+            stato_voce("Riepilogo cambiato: riprova fra un attimo", false);
+        } else {
+            sveglia_compiti();
+        }
         return;
     }
     if (esito) { telemetria_errore("audio", esito); stato_voce(esito, false); }
@@ -3985,8 +4044,8 @@ static void parla(void *arg)
         }
         // Ascolta (29/11/2026): la risposta di id_voce letta a richiesta, qui nel compito che usa l'altoparlante, mai mentre si
         // registra; stesso percorso della lettura automatica (voce_audio, suona mentre scarica), BOOT o Chiudi la fermano.
-        // La voce del punto (29/11/2026): da Ripeti della schermata dell'assistente, o da sola in Volume; mai durante un messaggio.
-        if (!g && !segui && punto_ascolta_richiesta) {
+        // La voce del punto (29/11/2026): da Ripeti della schermata dell'assistente, o da sola in Volume.
+        if (!g && punto_ascolta_richiesta) {
             punto_ascolta_richiesta = false;
             char id[33];
             snprintf(id, sizeof id, "%s", punto_id_ascolta);
@@ -4306,6 +4365,15 @@ static void ritocco(void *arg)
         // sbloccato e con la wifi; mai mentre la voce lavora (si riprova al giro dopo). Poi il "visto".
         const uint32_t t = adesso_ms();
         { const uint32_t ad = punto_aggiorna_dal; if (ad && t - ad >= PUNTO_RILEGGI_MS) punto_aggiorna_scaduto(); }   // Aggiornami senza risposta
+        { const uint32_t rd = punto_rileggi_dal; if (rd && t - rd >= PUNTO_RILEGGI_MS) { punto_rileggi_dal = 0; stato_voce("Riepilogo non aggiornato: controlla il collegamento", false); } }
+        if (sbloccato && memoria_abbinato() && !schermo_spento && punto_mai && !in_linea_rete()) {
+            const char *manc = telefono_mancante();
+            const char *prob = rete_problema();
+            if (manc) punto_non_arrivato(manc);
+            else if (rete_fase() == RETE_IN_COLLEGAMENTO) punto_non_arrivato(prob ? prob : "Wifi in collegamento...");
+            else if (!rete_attiva()) punto_non_arrivato("Bluetooth non collegato e wifi spenta nelle Impostazioni");
+            else punto_non_arrivato("Scollegato: accendi Bluetooth o hotspot (2,4 GHz)");
+        }
         const bool in_linea = sbloccato && memoria_abbinato() && in_linea_rete() && !voce_occupata;
         if (in_linea && !schermo_spento && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
             punto_da_chiedere = false;
@@ -4387,7 +4455,7 @@ static void ritocco(void *arg)
                     : rete_attiva() ? "accesa" : "spegne";
         if (!tenere && (telefono_pronto() || !rete_attiva())) {
             rete_dormi();
-        } else if (!tenere && !voce_vuole_wifi && !controllo_wifi && ascolto_s < 0 && uxQueueMessagesWaiting(richieste) == 0) {
+        } else if (!tenere && !voce_vuole_wifi && !controllo_wifi && !punto_aggiorna_dal && !punto_rileggi_dal && ascolto_s < 0 && uxQueueMessagesWaiting(richieste) == 0) {
             rete_dormi();
         } else if (tenere || voce_vuole_wifi || controllo_wifi) {
             rete_sveglia();
@@ -4401,7 +4469,7 @@ static void ritocco(void *arg)
         } else {
             svegliato = false;
             passi = 1;
-            vTaskDelay(pdMS_TO_TICKS(RITOCCO_PASSO_MS));
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(RITOCCO_PASSO_MS));
         }
     }
 }

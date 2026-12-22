@@ -238,6 +238,8 @@ static bool manda_messaggio(const uint8_t *a, size_t na, const uint8_t *b, size_
     return true;
 }
 
+static uint32_t ora_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
+
 int telefono_manda(const char *base, const char *gettone, const uint8_t *busta, size_t lung, bool attendi, uint32_t attesa_ms,
                    uint8_t *risposta, size_t cap, int *letti)
 {
@@ -279,8 +281,27 @@ int telefono_manda(const char *base, const char *gettone, const uint8_t *busta, 
         if (!(b & BIT_CONFERMA)) {
             esito = TELEFONO_NON_CONSEGNATO;
         } else {
-            b = xEventGroupWaitBits(eventi, BIT_RISPOSTA | BIT_PERSO, pdFALSE, pdFALSE,
-                                    pdMS_TO_TICKS(attesa_ms + MARGINE_RISPOSTA_MS + cap / 8));
+            // Aspetta fino a attesa_ms + 5 s se non arriva nulla; se i pacchetti stanno arrivando (`arrivo.ricevuti` cresce)
+            // allunga fino a MARGINE_RISPOSTA_MS dall'ultimo pacchetto. Prima `cap / 8` aggiungeva 32 s su un buffer da 256 KB
+            // (72 s a tentativo) anche con il telefono fermo.
+            uint32_t limite = ora_ms() + attesa_ms + 5000;
+            size_t visti = 0;
+            b = 0;
+            for (;;) {
+                const uint32_t adesso = ora_ms();
+                if ((int32_t)(adesso - limite) >= 0) break;
+                uint32_t passo = limite - adesso;
+                if (passo > 2000) passo = 2000;
+                b = xEventGroupWaitBits(eventi, BIT_RISPOSTA | BIT_PERSO, pdFALSE, pdFALSE, pdMS_TO_TICKS(passo));
+                if (b & (BIT_RISPOSTA | BIT_PERSO)) break;
+                xSemaphoreTake(blocco, portMAX_DELAY);
+                if (arrivo.attivo && arrivo.ricevuti > visti) {
+                    visti = arrivo.ricevuti;
+                    const uint32_t nuovo = ora_ms() + MARGINE_RISPOSTA_MS;
+                    if ((int32_t)(nuovo - limite) > 0) limite = nuovo;
+                }
+                xSemaphoreGive(blocco);
+            }
             if (!(b & BIT_RISPOSTA)) esito = TELEFONO_PERSO;
             else if (arrivo.corpo < 0) { ESP_LOGW(TAG, "risposta piu' grande di %u byte", (unsigned)cap); esito = TELEFONO_ERRORE_DOPO; }
             else { *letti = arrivo.corpo; esito = arrivo.stato; }
@@ -316,8 +337,6 @@ static volatile uint32_t collegamenti;            // cresce a ogni collegamento:
 static volatile bool largo;                       // largo chiesto e non rifiutato
 static volatile bool chiesto_largo;               // l'ultima richiesta fatta (per leggere un rifiuto)
 static bool largo_tentato;                        // gia' chiesto in questa quiete (solo veglia)
-
-static uint32_t ora_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
 void telefono_ritmo(bool schermo_spento)
 {

@@ -30,9 +30,9 @@ static const char *TAG = "rete";
 // Quanto aspetta la risposta del PC a una richiesta, in tempo vero (dal 26/11/2026 conta anche la durata delle richieste:
 // prima contava solo le pause). Assoluto: e' il tempo che il PC ha per rispondere a una singola busta.
 #define ATTESA_RISPOSTA_MS 25000
-// Quanto uno scambio aspetta che la wifi si colleghi prima di arrendersi. Assoluto: una scansione (2-3 s) piu' un paio
-// di prove di collegamento; oltre un minuto chi guarda il polso ha gia' rinunciato.
-#define ATTESA_WIFI_MS     60000
+// Quanto uno scambio aspetta che la wifi si colleghi prima di arrendersi. Con la prova diretta dell'ultima rete
+// buona (3-4 s) e una scansione (3 s), 20 s bastano; oltre si blocca solo lo schermo su un hotspot spento o a 5 GHz.
+#define ATTESA_WIFI_MS     20000
 // Pausa fra due ritiri della risposta. Con la connessione riusata un ritiro costa una frazione di secondo, e il PC risponde
 // in poche decine di millisecondi: con i 500 ms fissi di prima la risposta arrivava quasi sempre al secondo ritiro, mezzo
 // secondo dopo. Si ritira presto (primo secondo), poi meno spesso: una risposta che tarda e' un lavoro lungo del PC.
@@ -425,6 +425,8 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
         fase = RETE_COLLEGATA;
         giri_a_vuoto = 0;
         scelta_dopo_ms = 0;
+        ultimo_rifiuto = 0;
+        viste_salvate = -1;
         if (provando_nuova) { provando_nuova = false; esito_nuova = 0; }
         if (rete_corrente < n_reti) esito_rete[rete_corrente] = 0;
         ESP_LOGI(TAG, "collegato a %s", reti[rete_corrente].ssid);
@@ -534,6 +536,8 @@ bool rete_sveglia(void)
     bool ok = true;
     if (dorme) {
         giri_a_vuoto = 0;
+        ultimo_rifiuto = 0;
+        viste_salvate = -1;
         diretta = true;  // al risveglio, prima l'ultima rete buona
         fase = n_reti ? RETE_IN_COLLEGAMENTO : RETE_NESSUNA_SALVATA;
         dorme = false;   // prima dello start: l'evento di partenza fa partire la scelta della rete
@@ -737,6 +741,17 @@ int rete_scansione_leggi(rete_vista_t *fuori, int max)
 
 rete_fase_t rete_fase(void) { return fase; }
 const char *rete_nome(void) { return n_reti ? reti[rete_corrente].ssid : ""; }
+const char *rete_problema(void)
+{
+    if (fase == RETE_NESSUNA_SALVATA) return "Nessuna rete wifi salvata";
+    if (fase != RETE_IN_COLLEGAMENTO) return NULL;
+    if (viste_salvate == 0 || ultimo_rifiuto == WIFI_REASON_NO_AP_FOUND) return "Hotspot non trovato (spento o a 5 GHz?)";
+    if (ultimo_rifiuto > 0) {
+        const char *m = rete_motivo_parole(ultimo_rifiuto);
+        return m ? m : "Wifi rifiutato dalla rete";
+    }
+    return NULL;
+}
 void rete_statistiche(rete_statistiche_t *s) { *s = statistiche; }
 
 int rete_segnale(void)
@@ -749,6 +764,19 @@ int rete_segnale(void)
 bool rete_attendi(int ms)
 {
     return xEventGroupWaitBits(eventi, BIT_COLLEGATA, pdFALSE, pdTRUE, pdMS_TO_TICKS(ms)) & BIT_COLLEGATA;
+}
+
+// Attesa per uno scambio: si ferma subito se la wifi viene spenta, non ha reti salvate, o ha gia' finito due giri a vuoto
+// (prova diretta + scansione senza hotspot in vista), cosi' l'errore arriva in pochi secondi invece di restare fermo.
+static bool rete_attendi_veloce(int ms)
+{
+    const uint32_t inizio = ora_ms();
+    for (;;) {
+        if (xEventGroupWaitBits(eventi, BIT_COLLEGATA, pdFALSE, pdTRUE, pdMS_TO_TICKS(1000)) & BIT_COLLEGATA) return true;
+        if (dorme || fase == RETE_NESSUNA_SALVATA) return false;
+        if (giri_a_vuoto >= 2) return false;
+        if ((int32_t)(ora_ms() - inizio) >= ms) return false;
+    }
 }
 
 // ---- buste ---------------------------------------------------------------------------------------
@@ -928,15 +956,16 @@ const char *ponte_esito_testo(ponte_esito_t e)
                 if (ultimo_telefono == TELEFONO_SENZA_INTERNET) return "Il telefono non raggiunge internet (wifi spenta)";
                 if (ultimo_telefono == TEL_MEMORIA) return "Orologio senza memoria libera: riprova";
                 if (telefono_mancante()) return telefono_mancante();
-                return "Telefono non collegato (wifi spenta)";
+                return "Bluetooth non collegato e wifi spenta";
             }
             if (n_reti == 0) return "Nessuna rete wifi salvata: Impostazioni, Reti wifi";
             if (viste_salvate == 0 || (viste_salvate < 0 && ultimo_rifiuto == WIFI_REASON_NO_AP_FOUND))
-                return "Nessuna rete salvata in vista: hotspot spento o a 5 GHz?";
+                return "Hotspot non trovato: spento o a 5 GHz?";
             {
                 const char *m = rete_motivo_parole(ultimo_rifiuto);
                 if (m) snprintf(senza_rete, sizeof senza_rete, "Wifi non collegato: %s", m);
-                else snprintf(senza_rete, sizeof senza_rete, "Wifi non collegato (codice %d)", ultimo_rifiuto);
+                else if (ultimo_rifiuto > 0) snprintf(senza_rete, sizeof senza_rete, "Wifi non collegato (codice %d)", ultimo_rifiuto);
+                else snprintf(senza_rete, sizeof senza_rete, "Wifi non collegato: controlla l'hotspot");
             }
             return senza_rete;
         case PONTE_PC_SPENTO: return "Il PC non e' collegato";
@@ -990,7 +1019,7 @@ static ponte_esito_t manda_col_telefono(const char *base, const char *gettone, c
     else if (stato == 204) esito = PONTE_NESSUNA_RISPOSTA;
     else if (stato == 503) esito = PONTE_PC_SPENTO;
     else if (stato == 401) esito = PONTE_RIFIUTATO;
-    else if (stato == TELEFONO_PERSO || stato == TELEFONO_ERRORE_DOPO) segna_motivo("telefono", "perso dopo l'invio");
+    else if (stato == TELEFONO_PERSO || stato == TELEFONO_ERRORE_DOPO) snprintf(motivo, sizeof motivo, "Bluetooth caduto durante la richiesta: riprova");
     else { snprintf(riga, sizeof riga, "telefono, stato %d", stato); segna_motivo("HTTP", riga); }
 fine:
     ultimo_telefono = stato;
@@ -1032,9 +1061,8 @@ ponte_esito_t ponte_manda(const char *json, size_t lung_json, bool attendi, char
         return PONTE_ERRORE;
     }
     scelta_in_attesa(true);
-    // Senza reti salvate non c'e' niente da aspettare. Altrimenti fino a ATTESA_WIFI_MS: chi chiama scrive intanto
-    // "Wifi in collegamento" (main.c). Prima erano 20 s, e la wifi arrivava a 27 e a 74 s dall'avvio (27/11/2026).
-    const bool senza_rete = fase == RETE_NESSUNA_SALVATA || !rete_attendi(ATTESA_WIFI_MS);
+    // Senza reti salvate non c'e' niente da aspettare. Altrimenti fino a ATTESA_WIFI_MS (o prima se due giri vanno a vuoto).
+    const bool senza_rete = fase == RETE_NESSUNA_SALVATA || !rete_attendi_veloce(ATTESA_WIFI_MS);
     if (senza_rete) { __atomic_sub_fetch(&in_attesa, 1, __ATOMIC_SEQ_CST); return PONTE_SENZA_RETE; }
 
     xSemaphoreTake(scambio, portMAX_DELAY);

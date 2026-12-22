@@ -42,6 +42,8 @@ int rete_scansione_leggi(rete_vista_t *fuori, int max);   // ordinate per segnal
 void rete_scansione_ferma(void);
 rete_fase_t rete_fase(void);
 const char *rete_nome(void);   // la rete a cui e' collegato o che sta provando, "" se nessuna
+// Se la wifi sta cercando ma ha gia' avuto un rifiuto (hotspot spento, 5 GHz, password...), il motivo in parole; NULL altrimenti.
+const char *rete_problema(void);
 bool rete_attendi(int ms);     // true se collegata entro ms
 // Scelta della rete (27/11/2026, rete.c): all'avvio e a ogni caduta una scansione, poi si provano solo le reti salvate
 // in vista, prima l'ultima che ha funzionato e poi dalla piu' forte. Uno scambio aspetta la wifi fino a un minuto;

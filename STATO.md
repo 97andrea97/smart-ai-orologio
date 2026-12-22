@@ -1,5 +1,15 @@
 # Orologio, stato
 
+22/12/2026: collegamento esplicito, Aggiornami, "Leggo il riepilogo..." e altoparlante
+- Fatto (main.c, rete.h, rete.c, telefono.c):
+  - Altoparlante in alto sincronizzato con Suono (`voce_attiva_ora = !voce_silenziata && modalita == MODALITA_VOLUME`): prima mostrava l'altoparlante acceso anche con `Suono: Vibrazione` (default), quindi non leggeva nulla da solo. Un tocco sull'altoparlante da spento imposta `Suono: Volume` in NVS e spegne Silenzioso sul PC se acceso; cambiare `Suono` nelle Impostazioni aggiorna subito l'icona.
+  - Tasto Aggiornami (frecce circolari) sempre attivo anche prima del primo riepilogo; manda subito `punto` come richiesta esplicita (sveglia la wifi se attiva nelle Impostazioni, mostra subito "Aggiorno il riepilogo..." o l'errore di collegamento se mancano Bluetooth e wifi), legge anche durante un messaggio in attesa (`!g` invece di `!g && !segui`) e risponde "Aggiornato: niente di nuovo" o "Aggiornato (voce spenta)" quando serve.
+  - Fine dei blocchi di minuti su "Leggo il riepilogo...": in `telefono_manda` tolto `cap / 8` (+32 s su buffer da 256 KB anche a telefono fermo, diventavano 72 s x 2 = 144 s); ora aspetta al massimo `attesa_ms + 5 s` senza pacchetti e allunga solo mentre `arrivo.ricevuti` cresce. In `rete.c` `ATTESA_WIFI_MS` da 60 s a 20 s con uscita anticipata dopo 2 giri a vuoto (`rete_attendi_veloce`). In `ascolta_audio` nessun secondo tentativo su `PONTE_SENZA_RETE`, `PONTE_PC_SPENTO`, `PONTE_NON_ABBINATO`, `PONTE_RIFIUTATO` e controllo di `ferma_ascolto`/BOOT prima di riprovare. Anche `punto_rileggi_dal` scade in `ritocco` con messaggio esplicito.
+  - Problemi di collegamento espliciti: nuova `rete_problema()`, barra in alto con `wifi...`, `wifi: errore` e `BT non pronto`; `punto_non_arrivato` aggiornato da `ritocco` invece di restare su "Chiedo al PC..."; errore Bluetooth chiaro ("Bluetooth caduto durante la richiesta: riprova") invece di IP/DNS vuoti.
+  - Etichetta Consumo piu' chiara nelle Impostazioni: "Risparmio 1h" e "Ascolto 15m".
+- Non fatto: compilazione locale (ESP-IDF non c'e' su questo PC, firme e avvisi controllati a mano); pubblicazione su GitHub in attesa del si' scritto e poi sul telefono; Watcher non toccato.
+- Da provare sul vero: altoparlante che attiva davvero la lettura automatica; Aggiornami da scollegato, con wifi a riposo e col Bluetooth; hotspot spento o a 5 GHz (errore esplicito entro 10-20 s); "Leggo il riepilogo..." con rete lenta o caduta.
+
 21/12/2026: schermata Emily (chat privata)
 - Fatto (main.c, voce.c, voce.h): tasto Emily nelle Impostazioni, subito sotto Indietro. La schermata ha Indietro e titolo, le righe "Lei/Tu gg/mm hh:mm  testo" (vocali: "Vocale m:ss"), il vocale da inviare con Invia e Annulla, una riga di stato in fondo. Protocollo del PC: emily_elenco, emily_audio, emily_voce, emily_invia, emily_annulla.
 - Fatto: si chiede l'elenco solo all'apertura e dopo un invio riuscito; niente richieste in sottofondo, niente vibrazione o avviso per i messaggi nuovi. Radio come sempre (ritocco non cambiato: Bluetooth gia' acceso a schermo acceso, wifi solo durante lo scambio via voce_occupata).
