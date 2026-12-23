@@ -1,5 +1,14 @@
 # Orologio, stato
 
+23/12/2026 (terzo giro): V piu' semplice possibile (firmware 91e9689, release fw-91e9689, compilata su GitHub)
+- Fatto (main.c, solo nella V, la A non cambia): tolta la lettera V in alto a sinistra (resta nella versione in fondo). Pagina principale con due voci: "Vido" (apre il pannello della risposta, con Nuova conversazione e Chiudi) e "To do" (la lista; Indietro torna alla pagina principale). Oggi e Mail tolti dalla vista (il PC continua a rispondere).
+- Risposta: restano solo freccia e altoparlante in alto. Nella V la freccia rilegge l'ultima risposta (niente riepilogo); l'altoparlante ferma la lettura, fuori da una lettura passa fra voce e muto sull'orologio, senza chiedere niente al PC.
+- Impostazioni: solo Volume e Aggiorna. Volume va 0% (muto: Suono non e' Volume), 40, 55, 70, 85, 100, poi di nuovo 0%. Tolti Suono, Velocita' (sempre 1x), Consumo (sempre Risparmio), Wifi, Reti wifi, Stato, Blocca, Limiti, Risponde, Modello, Effort. La V non manda piu' mod, vi, ei: chi risponde (Sonnet o Google) si sceglie nell'app, Impostazioni > Orologio (app 242, preferenza modello_vido).
+- Wifi: resta accesa di partenza; si spegne gia' da sola appena non c'e' lavoro, a schermo acceso o spento, uguale per A e V (ritocco, rete_dormi). Con Risparmio fisso anche il giro a schermo spento resta lento.
+- Telefono: la V non lo usa (l'app cerca solo "smart-ai orologio" e gestisce un orologio). Per farlo servirebbe nell'app cercare anche "smart-ai orologio V", tenere due abbinamenti e due chiavi, inoltrare al PC i messaggi della V col dispositivo vido e decidere quale orologio servire se sono accesi tutti e due.
+- "Voce: il PC dice non ancora": era l'altoparlante, che mandava {"t":"silenzioso"} e il PC per V non lo conosceva. Ora il firmware non lo manda piu' e il PC risponde comunque (smart-AI 9676636); il Silenzioso dell'app non zittisce piu' la V.
+- Da fare: installare fw-91e9689 sulla V (smart-ai-orologio-v.bin).
+
 23/12/2026 (secondo giro): nella V Lista, Oggi e Mail
 - Fatto (main.c, solo nella V): tre tasti nelle Impostazioni, "Lista", "Oggi", "Mail". Aprono la schermata di Emily (titolo cambiato, `emily_modo` 1/2/3) e mandano una sola richiesta al PC all'apertura ({"t":"lista"|"agenda"|"mail"}, risposta {"ok":true,"righe":[...],"nota":"..."}): niente in sottofondo, per ricaricare si esce e si rientra. Righe solo ASCII, al massimo 15, il tocco non fa niente. In queste schermate BOOT registra per Vido, non per Emily. Lista: voci aperte (aggiungere solo a voce, "aggiungi alla lista ..."); Oggi: eventi del calendario; Mail: solo ora, mittente e oggetto.
 - Variante A invariata: tutto sotto `VARIANTE_V`, nella A `emily_modo` resta 0.
