@@ -1,6 +1,7 @@
 #include "seriale.h"
 #include "memoria.h"
 #include "rete.h"
+#include "variante.h"
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -62,6 +63,7 @@ static void esegui(const char *riga)
         cJSON_AddTrueToObject(r, "ok");
         cJSON_AddStringToObject(r, "versione", esp_app_get_description()->version);
         cJSON_AddBoolToObject(r, "abbinato", memoria_abbinato());
+        if (VARIANTE_V) cJSON_AddStringToObject(r, "disp", "vido");   // la pagina di abbinamento crea la chiave dell'orologio V (23/12/2026)
         cJSON *nomi = cJSON_AddArrayToObject(r, "reti");
         rete_t reti[MAX_RETI];
         int n = memoria_reti(reti);
