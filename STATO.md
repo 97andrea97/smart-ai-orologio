@@ -1,5 +1,15 @@
 # Orologio, stato
 
+23/12/2026: variante V, il secondo orologio per parlare a voce con Vido
+- Fatto: `main/variante.h` (VARIANTE_V, VARIANTE_LETTERA); `CMakeLists.txt` di cima definisce OROLOGIO_V se VARIANTE_OROLOGIO=V, se no si compila la A. Nel codice `if (VARIANTE_V)` invece di `#if`, cosi' nessuna funzione resta inutilizzata (-Werror=unused-function).
+- Lettera A o V grande in alto a sinistra e accanto alla versione in fondo ("V  v <commit>").
+- Nome Bluetooth: la A resta "smart-ai orologio" (l'app del telefono cerca quel nome esatto), la V e' "smart-ai orologio V".
+- Solo nella V: tasto "Nuova conversazione" nella schermata dell'assistente, manda {"t":"nuova"} e si aspetta {"ok":true}. Tolti dalla vista: sezioni, scelte, Fatto, Superata (il punto si chiede lo stesso per modelli e Silenzioso), approvazioni (non chiede piu' "richieste", quindi niente approvatore), Mimichat, campi f e g. Lo schermo di blocco dice solo il gesto: il PC rifiuta la voce della V da bloccata. Restano voce, ascolto, scelta del modello, gesto, Aggiorna, wifi, batteria, telemetria. Nessuna radio in piu'.
+- Compilazione: `firmware.yml` a matrice A e V; la V produce smart-ai-orologio-v.bin e smart-ai-orologio-v-wifi.bin (con sha256, elf e sdkconfig-v.txt) nella stessa release fw-<commit>; artefatti firmware-orologio e firmware-orologio-v.
+- NON compilato, ne' qui (niente ESP-IDF sul PC) ne' su GitHub: il push su main fa partire la compilazione e la release, quindi aspetta il si' di Andrea.
+- Abbinamento della V: col cavo come la A, dalla pagina Orologio, ma col dispositivo "vido" sul PC (chiave e gettone suoi).
+- Rischi: l'app del telefono oggi gestisce un solo orologio e cerca solo "smart-ai orologio", quindi la V non passa dal telefono (solo wifi o hotspot) finche' l'app non ne gestisce due; il PC deve rispondere a "nuova" (finora `gestore.mjs` risponde "sconosciuto"); l'aggiornamento via wifi della V deve ricevere dal PC il file -v, se no installerebbe la A.
+
 22/12/2026 (secondo giro): reattivita' tocco/schermo, messaggi OTA e controllo periodico breve
 - Fatto (main.c):
   - Tolto hibernate/reset del touch a schermo spento (`bsp_touch_sleep`, aggiunto il 21/12 per ~0,05 mA ma mai provato sul vero: riscriveva registri FT5x06 generici sull'FT3168 alterando sensibilita' e risposta al tocco); riportato `LVGL_SONNO_MAX_MS` a 500 ms (da 10 s, che rendeva il tocco lento) e portato il processore a 240 MHz prima del risveglio schermo (`veglia`).
