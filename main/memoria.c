@@ -4,6 +4,7 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_log.h"
+#include "variante.h"
 
 static const char *TAG = "memoria";
 static const char *SPAZIO = "smartai";
@@ -268,10 +269,11 @@ void memoria_imposta_volume(int v)
 }
 
 // Wifi acceso o spenta (08/12/2026): chiave u8 "wifi_on" (0 spenta, 1 accesa). Assente o fuori elenco vale spenta.
+// Nella V (23/12/2026) assente vale accesa: l'app del telefono non la vede, la wifi e' la sua sola strada.
 bool memoria_wifi_accesa(void)
 {
     nvs_handle_t h;
-    uint8_t v = 0;
+    uint8_t v = VARIANTE_V ? 1 : 0;
     if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "wifi_on", &v); nvs_close(h); }
     return v == 1;
 }
