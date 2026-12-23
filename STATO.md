@@ -115,3 +115,5 @@
 - Limiti di Claude (5h e 7g rimanenti, azzeramento ed eta') in cima alle Impostazioni (app 201).
 - Cestino sulle domande (`punto_superata`, app 118); "nasce da" e scadenza su una riga e tasti Letto/Fatto piu' compatti (app 200).
 - Non compilato in locale: da pubblicare con il si' sul telefono per la compilazione su GitHub Actions, poi Aggiorna sull'orologio.
+
+- 23/12/2026: riconoscimento col cavo dal numero di serie USB: orologio A 44:BD:8D:78:3C:50, orologio V 84:C7:BB:76:28:5C. Dopo il firmware V, info dice anche disp "vido" e la pagina Orologio lo abbina da sola. Agenda e Mail restano spente finche' Andrea non decide di ripubblicare il Foglio.
