@@ -1,5 +1,11 @@
 # Orologio, stato
 
+23/12/2026 (secondo giro): nella V Lista, Oggi e Mail
+- Fatto (main.c, solo nella V): tre tasti nelle Impostazioni, "Lista", "Oggi", "Mail". Aprono la schermata di Emily (titolo cambiato, `emily_modo` 1/2/3) e mandano una sola richiesta al PC all'apertura ({"t":"lista"|"agenda"|"mail"}, risposta {"ok":true,"righe":[...],"nota":"..."}): niente in sottofondo, per ricaricare si esce e si rientra. Righe solo ASCII, al massimo 15, il tocco non fa niente. In queste schermate BOOT registra per Vido, non per Emily. Lista: voci aperte (aggiungere solo a voce, "aggiungi alla lista ..."); Oggi: eventi del calendario; Mail: solo ora, mittente e oggetto.
+- Variante A invariata: tutto sotto `VARIANTE_V`, nella A `emily_modo` resta 0.
+- Il PC (smart-AI d7e9550, cd8e984) risponde a lista, agenda e mail; agenda e mail dicono "non ancora attiva" finche' Andrea non ripubblica il Foglio delle spese e non autorizza la lettura di Gmail.
+- Da fare: installare il firmware sulla V.
+
 23/12/2026: variante V, il secondo orologio per parlare a voce con Vido
 - Fatto: `main/variante.h` (VARIANTE_V, VARIANTE_LETTERA); `CMakeLists.txt` di cima definisce OROLOGIO_V se VARIANTE_OROLOGIO=V, se no si compila la A. Nel codice `if (VARIANTE_V)` invece di `#if`, cosi' nessuna funzione resta inutilizzata (-Werror=unused-function).
 - Lettera A o V grande in alto a sinistra e accanto alla versione in fondo ("V  v <commit>").

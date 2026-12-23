@@ -126,6 +126,10 @@ static volatile bool in_impostazioni = false;
 static lv_obj_t *emily = NULL;
 static volatile bool in_emily = false;
 static void emily_esci_bloccato(void);
+// Solo nella V (23/12/2026): la stessa schermata mostra Lista (1), Oggi (2) o Mail (3), chiesti al PC solo quando si apre.
+// Nella variante A resta 0 (Emily).
+static volatile int emily_modo = 0;
+static lv_obj_t *emily_titolo = NULL;
 // Il tasto che apre le Impostazioni (29/11/2026): in alto a sinistra, piccolo, con l'icona della rotella
 // (LV_SYMBOL_SETTINGS dei caratteri Montserrat di LVGL) al posto della scritta in mezzo alla lista. Solo da sbloccato.
 static lv_obj_t *tasto_ingranaggio = NULL;
@@ -2318,6 +2322,20 @@ static void tocco_emily(lv_event_t *e)
     aggiorna_bloccato();
 }
 
+// Solo nella V: Lista, Oggi e Mail aprono la schermata di Emily in sola lettura (una richiesta al PC all'apertura, niente
+// in sottofondo; per ricaricare si esce e si rientra).
+static void apri_pannello_v(lv_event_t *e, int modo, const char *titolo)
+{
+    emily_modo = modo;
+    if (emily_titolo) lv_label_set_text(emily_titolo, titolo);
+    if (emily_lista) lv_obj_clean(emily_lista);
+    emily_n = 0;
+    tocco_emily(e);
+}
+static void tocco_lista_v(lv_event_t *e) { apri_pannello_v(e, 1, "Lista"); }
+static void tocco_oggi_v(lv_event_t *e) { apri_pannello_v(e, 2, "Oggi"); }
+static void tocco_mail_v(lv_event_t *e) { apri_pannello_v(e, 3, "Mail"); }
+
 static void tocco_emily_indietro(lv_event_t *e)
 {
     (void)e;
@@ -2415,6 +2433,7 @@ static void disegna_emily(lv_obj_t *schermo)
     lv_obj_set_style_text_font(titolo, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(titolo, lv_color_hex(COLORE_ORO), 0);
     lv_obj_align(titolo, LV_ALIGN_RIGHT_MID, -8, 0);
+    emily_titolo = titolo;   // la V ci scrive Lista, Oggi o Mail
     emily_lista = lv_obj_create(emily);
     lv_obj_remove_style_all(emily_lista);
     lv_obj_set_width(emily_lista, 370);
@@ -2462,6 +2481,11 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     lv_obj_set_style_border_color(indietro, lv_color_hex(COLORE_ORO), 0);
     if (lv_obj_get_child(indietro, 0)) lv_obj_set_style_text_color(lv_obj_get_child(indietro, 0), lv_color_hex(COLORE_ORO), 0);
     if (!VARIANTE_V) tasto_impostazione(impostazioni, "Mimichat", tocco_emily, NULL);   // la chat privata con Emily (21/12/2026); non nella V
+    if (VARIANTE_V) {   // la lista delle cose da fare, gli eventi di oggi e le mail nuove (23/12/2026)
+        tasto_impostazione(impostazioni, "Lista", tocco_lista_v, NULL);
+        tasto_impostazione(impostazioni, "Oggi", tocco_oggi_v, NULL);
+        tasto_impostazione(impostazioni, "Mail", tocco_mail_v, NULL);
+    }
     // Limiti di Claude (16/12/2026, app 201): quanto rimane di 5 ore e settimana; un tocco mostra azzeramento ed eta' nella fascia.
     tasto_limiti = tasto_impostazione(impostazioni, "Limiti: --", tocco_limiti, &tasto_limiti_testo);
     lv_obj_set_style_text_font(tasto_limiti_testo, &lv_font_montserrat_18, 0);
@@ -3493,7 +3517,7 @@ static void orecchio(void *arg)
         if (!memoria_abbinato()) { messaggio("Voce: orologio non abbinato al PC"); vibra(250); continue; }
         // Schermata Emily (21/12/2026): BOOT mentre suona un suo messaggio lo ferma e basta; un vocale alla volta, finche' non
         // si invia o si annulla. Quello che si registra qui va solo a Emily (g->emily).
-        const bool per_emily = in_emily;
+        const bool per_emily = in_emily && (!VARIANTE_V || emily_modo == 0);   // nella V Lista, Oggi e Mail: la voce va a Vido
         if (per_emily && emily_suona_ora) { ferma_ascolto = true; continue; }
         if (per_emily) {
             bool altro = emily_sospeso || emily_manda;
@@ -3849,9 +3873,56 @@ static void emily_invia_ora(char *risposta)
     bsp_display_unlock();
 }
 
+// Solo nella V: Lista, Oggi o Mail dal PC ({"t":"lista"|"agenda"|"mail"} -> {"ok":true,"righe":[...],"nota":"..."}), una
+// richiesta per apertura. Righe solo ASCII stampabile, al massimo 15.
+static void pannello_v_ora(char *risposta)
+{
+    emily_chiedi = false;
+    static const char *const tipi[] = { "", "lista", "agenda", "mail" };
+    const int modo = emily_modo;
+    if (modo < 1 || modo > 3) return;
+    char json[32];
+    snprintf(json, sizeof json, "{\"t\":\"%s\"}", tipi[modo]);
+    memset(risposta, 0, RISPOSTA_VOCE_CAP);
+    const ponte_esito_t e = ponte_scambia(json, risposta, RISPOSTA_VOCE_CAP);
+    if (e != PONTE_OK) { emily_stato(emily_rete_testo(e)); return; }
+    bool finale;
+    cJSON *r = emily_leggi(risposta, &finale);
+    if (!r) return;
+    cJSON *righe = cJSON_GetObjectItemCaseSensitive(r, "righe");
+    cJSON *nota = cJSON_GetObjectItemCaseSensitive(r, "nota");
+    const int tutte = cJSON_IsArray(righe) ? cJSON_GetArraySize(righe) : 0;
+    char riga[128];
+    bsp_display_lock(0);
+    if (in_emily && emily_modo == modo) {
+        lv_obj_clean(emily_lista);
+        emily_n = 0;
+        int n = 0;
+        for (int q = 0; q < tutte && n < 15; q++) {
+            cJSON *x = cJSON_GetArrayItem(righe, q);
+            if (!cJSON_IsString(x)) continue;
+            size_t j = 0;
+            for (const char *t = x->valuestring; *t && j < sizeof riga - 1; t++) {
+                const unsigned char c = (unsigned char)*t;
+                riga[j++] = c >= 0x20 && c < 0x7F ? (char)c : ' ';
+            }
+            riga[j] = 0;
+            emily_riga_bloccato(-1, riga, false);   // -1: il tocco non fa niente
+            n++;
+        }
+        const char *testo_nota = cJSON_IsString(nota) && nota->valuestring[0] ? nota->valuestring : n ? "" : "Niente da mostrare";
+        emily_stato_bloccato(testo_nota);
+        lv_obj_update_layout(emily_lista);
+        lv_obj_scroll_to_y(emily_lista, 0, LV_ANIM_OFF);
+    }
+    bsp_display_unlock();
+    cJSON_Delete(r);
+}
+
 // L'elenco: le righe si rifanno da capo (le vecchie si cancellano) e si scorre all'ultima.
 static void emily_elenco_ora(char *risposta)
 {
+    if (VARIANTE_V && emily_modo) { pannello_v_ora(risposta); return; }
     emily_chiedi = false;
     memset(risposta, 0, RISPOSTA_VOCE_CAP);
     const ponte_esito_t e = ponte_scambia("{\"t\":\"emily_elenco\"}", risposta, RISPOSTA_VOCE_CAP);
@@ -4264,7 +4335,8 @@ static void veglia(void *arg)
         const int32_t a = ascolto_s;
         if (a >= 0 && a != ascolto_mostrato) {
             if (schermo_spento) accendi_bloccato();
-            if (in_emily) lv_label_set_text_fmt(emily_riga, "Registro per Emily... %ld s", (long)a);   // parte solo con Invia
+            if (in_emily && VARIANTE_V && emily_modo) lv_label_set_text_fmt(emily_riga, "Ti ascolto... %ld s", (long)a);   // V: va a Vido
+            else if (in_emily) lv_label_set_text_fmt(emily_riga, "Registro per Emily... %ld s", (long)a);   // parte solo con Invia
             else lv_label_set_text_fmt(etichetta_messaggio, "Ti ascolto... %ld s\nRilascia BOOT per inviare", (long)a);
             lv_display_trigger_activity(NULL);
         }
