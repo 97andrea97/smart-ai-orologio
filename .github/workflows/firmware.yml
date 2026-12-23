@@ -21,10 +21,22 @@ permissions:
   contents: read
 
 jobs:
+  # Due varianti (23/12/2026, main/variante.h): A, l'orologio di sempre, coi nomi di file di prima; V, il secondo orologio
+  # (Vido), con "-v" nei nomi. Stessi passi, stessa versione (il commit): la lettera si vede sullo schermo.
   compila:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container: espressif/idf:v5.5.5@sha256:a9231d0697ab8f7517cc072e93b7c83e04907bfbfba80b6440d7dbbf90665cf2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variante: A
+            suffisso: ""
+            artefatto: firmware-orologio
+          - variante: V
+            suffisso: "-v"
+            artefatto: firmware-orologio-v
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +46,8 @@ jobs:
         shell: bash
         env:
           VERSIONE_FIRMWARE: ${{ github.sha }}
+          VARIANTE_OROLOGIO: ${{ matrix.variante }}
+          S: ${{ matrix.suffisso }}
         run: |
           set -euo pipefail
           export VERSIONE_FIRMWARE="${VERSIONE_FIRMWARE:0:7}"
@@ -43,20 +57,20 @@ jobs:
           idf.py size | tee size.txt   # memoria occupata (interna e PSRAM), nel log e fra i file
           idf.py merge-bin -o smart-ai-orologio.bin
           mkdir -p uscita
-          cp "$(find build -name smart-ai-orologio.bin -print -quit)" uscita/
-          cp build/smart_ai_orologio.bin uscita/smart-ai-orologio-wifi.bin
-          cp build/smart_ai_orologio.elf uscita/smart-ai-orologio.elf   # per leggere un errore grave (backtrace)
-          cp dependencies.lock uscita/
-          cp sdkconfig uscita/sdkconfig.txt
-          cp size.txt uscita/
+          cp "$(find build -name smart-ai-orologio.bin -print -quit)" "uscita/smart-ai-orologio$S.bin"
+          cp build/smart_ai_orologio.bin "uscita/smart-ai-orologio$S-wifi.bin"
+          cp build/smart_ai_orologio.elf "uscita/smart-ai-orologio$S.elf"   # per leggere un errore grave (backtrace)
+          cp dependencies.lock "uscita/dependencies$S.lock"
+          cp sdkconfig "uscita/sdkconfig$S.txt"
+          cp size.txt "uscita/size$S.txt"
           cd uscita
-          sha256sum smart-ai-orologio.bin | tee smart-ai-orologio.bin.sha256
-          sha256sum smart-ai-orologio-wifi.bin | tee smart-ai-orologio-wifi.bin.sha256
+          sha256sum "smart-ai-orologio$S.bin" | tee "smart-ai-orologio$S.bin.sha256"
+          sha256sum "smart-ai-orologio$S-wifi.bin" | tee "smart-ai-orologio$S-wifi.bin.sha256"
           ls -l
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: firmware-orologio
+          name: ${{ matrix.artefatto }}
           path: uscita/
           if-no-files-found: error
           retention-days: 30
@@ -77,9 +91,13 @@ jobs:
         run: |
           set -euo pipefail
           gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n firmware-orologio -D uscita
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n firmware-orologio-v -D uscita
           ls -l uscita
           gh release create "fw-${GITHUB_SHA:0:7}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Firmware ${GITHUB_SHA:0:7}" --notes "Compilato da $GITHUB_SHA." \
+            --title "Firmware ${GITHUB_SHA:0:7}" --notes "Compilato da $GITHUB_SHA. Varianti A e V (-v)." \
             uscita/smart-ai-orologio.bin uscita/smart-ai-orologio.bin.sha256 \
             uscita/smart-ai-orologio-wifi.bin uscita/smart-ai-orologio-wifi.bin.sha256 \
-            uscita/sdkconfig.txt uscita/smart-ai-orologio.elf
+            uscita/sdkconfig.txt uscita/smart-ai-orologio.elf \
+            uscita/smart-ai-orologio-v.bin uscita/smart-ai-orologio-v.bin.sha256 \
+            uscita/smart-ai-orologio-v-wifi.bin uscita/smart-ai-orologio-v-wifi.bin.sha256 \
+            uscita/sdkconfig-v.txt uscita/smart-ai-orologio-v.elf
