@@ -1,5 +1,6 @@
 #include "telefono.h"
 #include "telemetria.h"
+#include "variante.h"
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
@@ -23,7 +24,12 @@ void ble_store_config_init(void);
 
 static const char *TAG = "telefono";
 
+// L'app del telefono cerca il nome esatto "smart-ai orologio": la A lo tiene, la V ha il suo (23/12/2026, variante.h).
+#if VARIANTE_V
+#define NOME "smart-ai orologio V"
+#else
 #define NOME "smart-ai orologio"
+#endif
 // Memoria interna: il Bluetooth si ritira se dopo l'avvio del controllore ne lascia meno di INTERNA_DOPO_MIN (i microfoni ne
 // chiedono circa 17 KB, la wifi quando riparte: LEZIONI_OROLOGIO.md). La guardia si fa PRIMA di far partire il compito del
 // Bluetooth (pila di circa INTERNA_COMPITO byte): fermare NimBLE subito dopo la partenza, come faceva 2139b9b, bloccava
