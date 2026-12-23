@@ -598,14 +598,25 @@ static void tocco_consumo(lv_event_t *e)
 }
 
 // "Volume: 70%" (al massimo 13 caratteri).
-static void scrivi_volume(char *testo, size_t cap, int k) { snprintf(testo, cap, "Volume: %d%%", VOLUME_LIVELLI[k]); }
+// Nella V (23/12/2026 sera) Volume 0% e' il muto: Suono non e' Volume e la risposta non si legge da sola.
+static void scrivi_volume(char *testo, size_t cap, int k)
+{
+    snprintf(testo, cap, "Volume: %d%%", VARIANTE_V && modalita != MODALITA_VOLUME ? 0 : VOLUME_LIVELLI[k]);
+}
 
 // Tasto del volume, nelle Impostazioni (callback di LVGL, blocco gia' preso): il livello dopo (dal massimo si torna al minimo),
 // salvato subito, come la velocita'. Una vibrazione breve e, se si puo', il bip di prova (lo suona `parla`).
 static void tocco_volume(lv_event_t *e)
 {
     (void)e;
-    const int k = (livello_volume + 1) % VOLUME_N;
+    if (VARIANTE_V) {   // 0%, poi i livelli dal piu' basso al massimo, poi di nuovo 0%
+        if (modalita != MODALITA_VOLUME) { modalita = MODALITA_VOLUME; livello_volume = 0; }
+        else if (livello_volume + 1 >= VOLUME_N) modalita = MODALITA_VIBRAZIONE;
+        else livello_volume = livello_volume + 1;
+        memoria_imposta_modalita(modalita);
+        silenzio_icona_bloccato();
+    }
+    const int k = VARIANTE_V ? livello_volume : (livello_volume + 1) % VOLUME_N;
     livello_volume = k;
     voce_volume = VOLUME_LIVELLI[k];
     memoria_imposta_volume(k);
@@ -613,7 +624,7 @@ static void tocco_volume(lv_event_t *e)
     scrivi_volume(testo, sizeof testo, k);
     lv_label_set_text(tasto_volume_testo, testo);
     vibra(30);
-    if (modalita != MODALITA_SILENZIOSO) prova_volume_richiesta = true;
+    if (modalita != MODALITA_SILENZIOSO && !(VARIANTE_V && modalita != MODALITA_VOLUME)) prova_volume_richiesta = true;
 }
 
 // ---- Ripeti e Ferma (29/11/2026, rifatti il 21/12/2026) --------------------------------------------------------
@@ -669,6 +680,13 @@ static void punto_aggiorna_scaduto(void)
 static void tocco_ripeti(lv_event_t *e)
 {
     const int q = (int)(intptr_t)lv_event_get_user_data(e);
+    if (VARIANTE_V) {   // 23/12/2026 sera: niente riepilogo nella V, la freccia in alto rilegge l'ultima risposta di Vido
+        if (!ascoltabile) { lv_label_set_text(etichetta_messaggio, "Niente da rileggere"); vibra(250); return; }
+        ascolta_richiesta = true;
+        vibra(30);
+        if (leggendo) ferma_ascolto = true;
+        return;
+    }
     if (q == QUALE_PUNTO) {
         if (leggendo) ferma_ascolto = true;
         if (!telefono_pronto() && !rete_attiva()) {
@@ -705,6 +723,17 @@ static void tocco_silenzio(lv_event_t *e);    // piu' sotto, col resto del Silen
 static void tocco_ferma(lv_event_t *e)
 {
     if (leggendo) { ferma_ascolto = true; vibra(30); return; }
+    if (VARIANTE_V) {   // 23/12/2026 sera: nella V muto o voce si decide qui (Volume 0% o il livello salvato), niente al PC
+        modalita = modalita == MODALITA_VOLUME ? MODALITA_VIBRAZIONE : MODALITA_VOLUME;
+        memoria_imposta_modalita(modalita);
+        char testo[24];
+        scrivi_volume(testo, sizeof testo, livello_volume);
+        if (tasto_volume_testo) lv_label_set_text(tasto_volume_testo, testo);
+        silenzio_icona_bloccato();
+        lv_label_set_text(etichetta_messaggio, modalita == MODALITA_VOLUME ? "Voce accesa" : "Voce spenta (Volume 0%)");
+        vibra(30);
+        return;
+    }
     tocco_silenzio(e);
 }
 
@@ -2332,14 +2361,30 @@ static void apri_pannello_v(lv_event_t *e, int modo, const char *titolo)
     emily_n = 0;
     tocco_emily(e);
 }
-static void tocco_lista_v(lv_event_t *e) { apri_pannello_v(e, 1, "Lista"); }
-static void tocco_oggi_v(lv_event_t *e) { apri_pannello_v(e, 2, "Oggi"); }
-static void tocco_mail_v(lv_event_t *e) { apri_pannello_v(e, 3, "Mail"); }
+
+// Solo nella V (23/12/2026): To do si apre dalla pagina principale; Indietro ci torna (in_impostazioni solo finche' e' aperta).
+static void tocco_todo_v(lv_event_t *e)
+{
+    in_impostazioni = true;
+    apri_pannello_v(e, 1, "To do");
+}
+
+// Solo nella V: Vido apre il pannello della risposta (vuoto, una riga di aiuto).
+static void tocco_vido_v(lv_event_t *e)
+{
+    (void)e;
+    vibra(30);
+    const char *t = lv_label_get_text(testo_voce);
+    if (!t || !t[0]) lv_label_set_text(testo_voce, "Tieni premuto il tasto e parla con Vido.");
+    visibile(pannello_voce, true);
+    lv_obj_scroll_to_y(pannello_voce, 0, LV_ANIM_OFF);
+}
 
 static void tocco_emily_indietro(lv_event_t *e)
 {
     (void)e;
     vibra(30);
+    if (VARIANTE_V) in_impostazioni = false;
     emily_esci_bloccato();
     aggiorna_bloccato();
 }
@@ -2481,10 +2526,15 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     lv_obj_set_style_border_color(indietro, lv_color_hex(COLORE_ORO), 0);
     if (lv_obj_get_child(indietro, 0)) lv_obj_set_style_text_color(lv_obj_get_child(indietro, 0), lv_color_hex(COLORE_ORO), 0);
     if (!VARIANTE_V) tasto_impostazione(impostazioni, "Mimichat", tocco_emily, NULL);   // la chat privata con Emily (21/12/2026); non nella V
-    if (VARIANTE_V) {   // la lista delle cose da fare, gli eventi di oggi e le mail nuove (23/12/2026)
-        tasto_impostazione(impostazioni, "Lista", tocco_lista_v, NULL);
-        tasto_impostazione(impostazioni, "Oggi", tocco_oggi_v, NULL);
-        tasto_impostazione(impostazioni, "Mail", tocco_mail_v, NULL);
+    // La V (23/12/2026 sera, Andrea: piu' semplice possibile): nelle Impostazioni solo Volume (0% = muto) e Aggiorna. Sempre in
+    // Risparmio, voce a 1x, modello scelto nell'app di smart-AI; To do sta nella pagina principale, Oggi e Mail non ci sono piu'.
+    if (VARIANTE_V) {
+        char tv[24];
+        scrivi_volume(tv, sizeof tv, livello_volume);
+        tasto_impostazione(impostazioni, tv, tocco_volume, &tasto_volume_testo);
+        tasto_impostazione(impostazioni, "Aggiorna", tocco_aggiorna, NULL);
+        lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_HIDDEN);
+        return;
     }
     // Limiti di Claude (16/12/2026, app 201): quanto rimane di 5 ore e settimana; un tocco mostra azzeramento ed eta' nella fascia.
     tasto_limiti = tasto_impostazione(impostazioni, "Limiti: --", tocco_limiti, &tasto_limiti_testo);
@@ -2550,10 +2600,12 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_remove_flag(sezioni, LV_OBJ_FLAG_SCROLLABLE);
     lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "Chiedo al PC...");
     // La V (23/12/2026, variante.h): niente sezioni, scelte, Fatto o Superata; il punto si chiede lo stesso per modelli e
-    // Silenzioso, ma non si vede. Al loro posto un tasto solo: Nuova conversazione con Vido.
+    // Silenzioso, ma non si vede. Dal 23/12/2026 sera due voci sole: Vido (il pannello della risposta, con Nuova conversazione)
+    // e To do (la lista).
     if (VARIANTE_V) {
         lv_obj_add_flag(sezioni, LV_OBJ_FLAG_HIDDEN);
-        bottone(assistente, "Nuova conversazione", tocco_nuova);
+        bottone(assistente, "Vido", tocco_vido_v);
+        bottone(assistente, "To do", tocco_todo_v);
     }
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_HIDDEN);
 }
@@ -2640,11 +2692,14 @@ static void disegna(void)
     lv_label_set_text_fmt(versione, "%s  v %s", VARIANTE_LETTERA, esp_app_get_description()->version);
     lv_obj_align(versione, LV_ALIGN_BOTTOM_MID, 0, -2);
     // La lettera della variante (23/12/2026, variante.h) grande in alto a sinistra, lontana dal bordo arrotondato: A o V.
-    lv_obj_t *lettera = lv_label_create(schermo);
-    lv_obj_set_style_text_font(lettera, &lv_font_montserrat_26, 0);
-    lv_obj_set_style_text_color(lettera, lv_color_hex(COLORE_ORO), 0);
-    lv_label_set_text(lettera, VARIANTE_LETTERA);
-    lv_obj_align(lettera, LV_ALIGN_TOP_LEFT, 44, 6);
+    // Dal 23/12/2026 sera non nella V (Andrea: il simbolo in alto a sinistra non serve; la V resta nella versione in fondo).
+    if (!VARIANTE_V) {
+        lv_obj_t *lettera = lv_label_create(schermo);
+        lv_obj_set_style_text_font(lettera, &lv_font_montserrat_26, 0);
+        lv_obj_set_style_text_color(lettera, lv_color_hex(COLORE_ORO), 0);
+        lv_label_set_text(lettera, VARIANTE_LETTERA);
+        lv_obj_align(lettera, LV_ALIGN_TOP_LEFT, 44, 6);
+    }
 
     // Pannello della voce: copre i tasti da sbloccato, sotto l'ora e sotto la fascia di stato (etichetta_messaggio, y 96-140);
     // i tempi in cima, il testo lungo scorre col dito, Chiudi in fondo.
@@ -2667,7 +2722,9 @@ static void disegna(void)
     lv_obj_set_style_text_color(testo_voce, lv_color_hex(COLORE_TESTO), 0);
     lv_label_set_text(testo_voce, "");
     // Ripeti, Pausa, Velocizza (29/11/2026, al posto di Ascolta): sempre visibili; Ripeti acceso se la risposta ha la voce.
-    crea_tasti_voce(pannello_voce, QUALE_RISPOSTA);
+    // Nella V (23/12/2026 sera) bastano freccia e altoparlante in alto; al loro posto Nuova conversazione.
+    if (!VARIANTE_V) crea_tasti_voce(pannello_voce, QUALE_RISPOSTA);
+    else bottone(pannello_voce, "Nuova conversazione", tocco_nuova);
     bottone(pannello_voce, "Chiudi", tocco_chiudi_voce);
     lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
 
@@ -3707,7 +3764,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     if (!VARIANTE_V && sbloccato && risp_id[0]) {   // la V non sceglie la conversazione: niente f e g (23/12/2026)
         if (risp_sigla[0]) snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
         else snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\"", risp_id);
-    } else if (sbloccato) {   // Locale, Scaleway, Claude API o Google, se il PC lo offre (03/12/2026); modello ed effort (08/12/2026)
+    } else if (sbloccato && !VARIANTE_V) {   // Locale, Scaleway, Claude API o Google, se il PC lo offre (03/12/2026); modello ed effort (08/12/2026); nella V lo sceglie l'app (23/12/2026 sera)
         const int m = motore_effettivo(), v = modello_effettivo(m), ef = m == MOTORE_CLAUDE ? effort_effettivo() : -1;
         if (m != MOTORE_CLAUDE || v >= 0 || ef >= 0) {
             int k = snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"%s\"", MOTORE_MOD[m]);
@@ -4611,7 +4668,7 @@ void app_main(void)
     memoria_avvia();
     processore_avvia();
     modalita = memoria_modalita();   // prima di disegnare: il tasto mostra quella salvata
-    velocita = memoria_velocita();
+    velocita = VARIANTE_V ? 0 : memoria_velocita();   // la V legge sempre a 1x (23/12/2026 sera)
     livello_volume = memoria_volume();   // prima di disegnare e di suonare; un aggiornamento non lo cambia (02/12/2026)
     voce_volume = VOLUME_LIVELLI[livello_volume];
     // Motore, modello ed effort non si riprendono dalla memoria (13/12/2026): all'accensione risponde sempre Claude, con modello
@@ -4621,7 +4678,7 @@ void app_main(void)
     motore_scelto = MOTORE_CLAUDE;
     // Dopo ogni aggiornamento del firmware il consumo riparte da Risparmio (02/12/2026 sera, scelta dell'utente), anche se era In ascolto.
     if (memoria_versione_nuova(esp_app_get_description()->version)) memoria_imposta_consumo(CONSUMO_RISPARMIO);
-    consumo = memoria_consumo();
+    consumo = VARIANTE_V ? CONSUMO_RISPARMIO : memoria_consumo();   // la V sempre in Risparmio (23/12/2026 sera)
     // Le due copie del punto dell'assistente (circa 13 KB l'una), nella PSRAM. Senza, la schermata resta su "Chiedo al PC...".
     punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     punto_nuovo = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
