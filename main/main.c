@@ -43,6 +43,7 @@
 #include "telemetria.h"
 #include "wifi_schermo.h"
 #include "telefono.h"
+#include "variante.h"
 #include "esp_system.h"
 #include "esp_pm.h"
 #include "esp_sleep.h"
@@ -158,7 +159,11 @@ static lv_obj_t *assistente = NULL;   // il contenitore della schermata (lo most
 // Lo scrivono il dialogo, la voce e il compito di LVGL: volatile. `scade_s`: la mezzanotte detta dal PC (secondi), 0 = non detta.
 // Lo schermo di blocco dice le due strade (29/11/2026) e mai la frase: il gesto da disegnare sulla griglia, oppure BOOT tenuto
 // premuto e la frase detta a voce.
+#if VARIANTE_V
+#define TESTO_BLOCCATO "Disegna il gesto per sbloccare"   // la V non si sblocca con la frase: il PC rifiuta la sua voce da bloccato
+#else
 #define TESTO_BLOCCATO "Disegna il gesto, oppure tieni\npremuto BOOT e di' la frase"
+#endif
 static volatile bool sbloccato = false;
 static volatile int64_t scade_s = 0;
 // Gesto di sblocco (25/11/2026 la prima volta, tolto il 28/11, riportato il 29/11/2026): 9 punti in una griglia 3x3, come lo
@@ -865,6 +870,8 @@ static void gesto_evento(lv_event_t *e)
 
 static void tocco_stato(lv_event_t *e) { (void)e; vibra(30); lv_label_set_text(etichetta_messaggio, "Chiedo al PC..."); spedisci("{\"t\":\"stato\"}"); }
 static void tocco_blocca(lv_event_t *e) { (void)e; vibra(30); spedisci("{\"t\":\"blocca\"}"); }
+// Nuova conversazione (23/12/2026, solo nella V): il prossimo messaggio a voce comincia da capo con Vido. Il PC risponde {"ok":true}.
+static void tocco_nuova(lv_event_t *e) { (void)e; vibra(30); lv_label_set_text(etichetta_messaggio, "Chiedo al PC..."); spedisci("{\"t\":\"nuova\"}"); }
 
 // Chiede al PC se c'e' un programma nuovo; il PC risponde con indirizzo, lunghezza e impronta.
 static void tocco_aggiorna(lv_event_t *e)
@@ -2454,7 +2461,7 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     lv_obj_t *indietro = tasto_impostazione(impostazioni, "Indietro", tocco_impostazioni_indietro, NULL);
     lv_obj_set_style_border_color(indietro, lv_color_hex(COLORE_ORO), 0);
     if (lv_obj_get_child(indietro, 0)) lv_obj_set_style_text_color(lv_obj_get_child(indietro, 0), lv_color_hex(COLORE_ORO), 0);
-    tasto_impostazione(impostazioni, "Mimichat", tocco_emily, NULL);   // la chat privata con Emily (21/12/2026)
+    if (!VARIANTE_V) tasto_impostazione(impostazioni, "Mimichat", tocco_emily, NULL);   // la chat privata con Emily (21/12/2026); non nella V
     // Limiti di Claude (16/12/2026, app 201): quanto rimane di 5 ore e settimana; un tocco mostra azzeramento ed eta' nella fascia.
     tasto_limiti = tasto_impostazione(impostazioni, "Limiti: --", tocco_limiti, &tasto_limiti_testo);
     lv_obj_set_style_text_font(tasto_limiti_testo, &lv_font_montserrat_18, 0);
@@ -2518,6 +2525,12 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_remove_flag(sezioni, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(sezioni, LV_OBJ_FLAG_SCROLLABLE);
     lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "Chiedo al PC...");
+    // La V (23/12/2026, variante.h): niente sezioni, scelte, Fatto o Superata; il punto si chiede lo stesso per modelli e
+    // Silenzioso, ma non si vede. Al loro posto un tasto solo: Nuova conversazione con Vido.
+    if (VARIANTE_V) {
+        lv_obj_add_flag(sezioni, LV_OBJ_FLAG_HIDDEN);
+        bottone(assistente, "Nuova conversazione", tocco_nuova);
+    }
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2600,8 +2613,14 @@ static void disegna(void)
     lv_obj_t *versione = lv_label_create(schermo);
     lv_obj_set_style_text_font(versione, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(versione, lv_color_hex(COLORE_VERSIONE), 0);
-    lv_label_set_text_fmt(versione, "v %s", esp_app_get_description()->version);
+    lv_label_set_text_fmt(versione, "%s  v %s", VARIANTE_LETTERA, esp_app_get_description()->version);
     lv_obj_align(versione, LV_ALIGN_BOTTOM_MID, 0, -2);
+    // La lettera della variante (23/12/2026, variante.h) grande in alto a sinistra, lontana dal bordo arrotondato: A o V.
+    lv_obj_t *lettera = lv_label_create(schermo);
+    lv_obj_set_style_text_font(lettera, &lv_font_montserrat_26, 0);
+    lv_obj_set_style_text_color(lettera, lv_color_hex(COLORE_ORO), 0);
+    lv_label_set_text(lettera, VARIANTE_LETTERA);
+    lv_obj_align(lettera, LV_ALIGN_TOP_LEFT, 44, 6);
 
     // Pannello della voce: copre i tasti da sbloccato, sotto l'ora e sotto la fascia di stato (etichetta_messaggio, y 96-140);
     // i tempi in cima, il testo lungo scorre col dito, Chiudi in fondo.
@@ -2793,6 +2812,11 @@ static void gestisci_risposta(const char *inviato, const char *testo)
         aggiorna_da(r, ok, motivo);
     } else if (strstr(inviato, "\"blocca\"")) {
         sbloccato = false; scade_s = 0; messaggio("Bloccato"); vibra(60);
+    } else if (strstr(inviato, "\"nuova\"")) {
+        // Nuova conversazione (23/12/2026, la V): {"ok":true}, oppure bloccato o un motivo.
+        if (ok) { messaggio("Nuova conversazione: parla pure"); vibra_due(); }
+        else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; messaggio(TESTO_BLOCCATO); vibra(60); }
+        else { snprintf(riga, sizeof riga, "Nuova conversazione: il PC dice %.48s", motivo[0] ? motivo : "errore"); errore_msg("nuova", riga); vibra(250); }
     } else {
         // Dopo un riavvio l'orologio si crede bloccato: "stato" (all'avvio e col tasto) gli dice com'e' davvero sul PC.
         if (ok) { sblocco_riuscito(); messaggio("PC raggiungibile, orologio sbloccato"); vibra(60); }
@@ -2806,6 +2830,7 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 static const char *origine_di(const char *json)
 {
     return strstr(json, "\"sblocca\"") ? "sblocca" : strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto" : strstr(json, "\"silenzioso\"") ? "silenzioso"
+         : strstr(json, "\"nuova\"") ? "nuova"
          : strstr(json, "\"approva") || strstr(json, "\"nega\"") || strstr(json, "\"richieste\"") ? "approva" : "stato";
 }
 
@@ -3655,7 +3680,7 @@ static bool registra_e_manda(registrazione_t *g, char *risposta)
     // e' quello che sblocca, e la scelta si annulla. Va solo nell'ultimo pezzo (voce.c), cosi' vale anche per l'invio da capo.
     giro.extra[0] = 0;
     bsp_display_lock(0);
-    if (sbloccato && risp_id[0]) {
+    if (!VARIANTE_V && sbloccato && risp_id[0]) {   // la V non sceglie la conversazione: niente f e g (23/12/2026)
         if (risp_sigla[0]) snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
         else snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\"", risp_id);
     } else if (sbloccato) {   // Locale, Scaleway, Claude API o Google, se il PC lo offre (03/12/2026); modello ed effort (08/12/2026)
@@ -4398,7 +4423,7 @@ static void ritocco(void *arg)
             punto_da_chiedere = false;
             punto_chiesto_ms = t;
             spedisci("{\"t\":\"punto\"}");
-            spedisci("{\"t\":\"richieste\"}");   // le approvazioni, allo stesso ritmo (29/11/2026)
+            if (!VARIANTE_V) spedisci("{\"t\":\"richieste\"}");   // le approvazioni, allo stesso ritmo (29/11/2026); la V non approva
         }
         // Controllo periodico (19/12/2026, batteria): la wifi non resta piu' accesa ad aspettare. Ogni CONTROLLO_OGNI_MS (Risparmio,
         // un'ora) o RICHIESTE_SPENTO_OGNI_MS (In ascolto, 15 minuti; prima le sole richieste a schermo spento, con la wifi sempre
@@ -4425,7 +4450,7 @@ static void ritocco(void *arg)
                 controllo_dal = 0;
                 punto_chiesto_ms = t;
                 spedisci("{\"t\":\"punto\"}");
-                spedisci("{\"t\":\"richieste\"}");
+                if (!VARIANTE_V) spedisci("{\"t\":\"richieste\"}");
             } else if (wifi_a_vuoto || da >= CONTROLLO_MASSIMO_MS || !sbloccato) {
                 controllo_ms = t;   // niente rete ne' telefono: si riprova al prossimo intervallo
                 controllo_dal = 0;
