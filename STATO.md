@@ -1,5 +1,14 @@
 # Orologio, stato
 
+24/12/2026 (sera): V solo Bluetooth col telefono abbinato (firmware 5d09266)
+- Fatto: con un telefono abbinato (telefono_abbinato) la wifi della V non si accende da sola: voce, telemetria, punto, controllo periodico e programma in prova passano dal telefono o aspettano. Restano: aggiornamento (rete_forza), schermata Wifi, orologio mai abbinato, e il ripiego della voce: dopo 10 s senza telefono vibra, scrive "Bluetooth non collegato: uso la wifi", segna l'errore "bt" con la causa in telemetria, e la wifi si rispegne a voce finita.
+- Bug tolto: ponte_manda aspettava 8 s il telefono a OGNI richiesta; nel giro di voce in wifi delle 18:3x (fw-f14fb64) erano 18 richieste, da qui 13 s per mandare e 20 per scaricare. Ora una sola attesa, poi niente attese per 60 s.
+- Telefono non pronto a 77 s dall'avvio: causa probabile, Bluetooth a riposo (30 s dopo lo schermo spento niente annuncio) e poi annuncio lento (0,5-0,7 s) che Android in sottofondo trova tardi. Ora annuncio ogni 20-30 ms per 30 s all'avvio, a ogni risveglio e dopo una caduta.
+- Velocita' gia' a posto (nessuna modifica): su ADPCM 16 kHz a pezzi durante la registrazione, giu' ADPCM 24 kHz a pezzi da 2 s suonati mentre arrivano, PHY 2M, priorita' alta e DLE 251 chiesti dall'app, scrittura senza risposta. Misura BT: invio 0,3 s, scarico 2,8 s, primo suono 2,2 s; i 26 s di attesa sono del PC (trascrizione, modelli, sintesi), non del collegamento. su e giu in telemetria sono byte al secondo.
+- Batteria: ritocco a riposo ogni 30 s nella V (prima 10 s). Polso e tasto svegliano subito come prima.
+- Limite: all'accensione, prima che la pila Bluetooth parta (circa 4 s), la V non sa ancora di avere un telefono e la wifi puo' partire come prima.
+- Da misurare sul vero: tempo di ricollegamento dopo lo schermo spento (riga "telefono collegato" nel registro), che la voce non passi mai in wifi col telefono vicino, errori "bt" in telemetria.
+
 23/12/2026 (terzo giro): V piu' semplice possibile (firmware 91e9689, release fw-91e9689, compilata su GitHub)
 - Fatto (main.c, solo nella V, la A non cambia): tolta la lettera V in alto a sinistra (resta nella versione in fondo). Pagina principale con due voci: "Vido" (apre il pannello della risposta, con Nuova conversazione e Chiudi) e "To do" (la lista; Indietro torna alla pagina principale). Oggi e Mail tolti dalla vista (il PC continua a rispondere).
 - Risposta: restano solo freccia e altoparlante in alto. Nella V la freccia rilegge l'ultima risposta (niente riepilogo); l'altoparlante ferma la lettura, fuori da una lettura passa fra voce e muto sull'orologio, senza chiedere niente al PC.
