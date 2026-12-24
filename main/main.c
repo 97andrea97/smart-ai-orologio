@@ -250,7 +250,7 @@ typedef struct { char json[160]; } richiesta_t;
 
 static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
-// Programma nuovo in prova (21/12/2026): tiene wifi, processore e niente Bluetooth solo nei primi PROVA_WIFI_MS dall'avvio.
+// Programma nuovo in prova (21/12/2026): tiene wifi e processore solo nei primi PROVA_WIFI_MS dall'avvio (il Bluetooth parte comunque, 24/12/2026).
 // Prima li teneva senza limite finche' il PC non rispondeva: senza rete la wifi cercava per ore (l'icona con la wifi spenta).
 // Dopo, la conferma arriva col primo scambio normale (wifi o telefono); se si riavvia prima, torna il programma precedente.
 #define PROVA_WIFI_MS (10 * 60 * 1000)
@@ -4592,7 +4592,8 @@ static void ritocco(void *arg)
         // 13/12/2026: con d0341de all'avvio mancavano 12 KB interni e il Bluetooth restava spento fino al riavvio. Prima di ogni
         // tentativo si chiude la connessione sicura col ponte (tiene memoria interna); se si ritira si riprova ogni minuto,
         // fino a TELEFONO_TENTATIVI volte, mai mentre la voce lavora.
-        if (!telefono_tentato && giro >= 2 && giro >= telefono_prossimo && !prova_tiene() && !voce_occupata) {
+        // 24/12/2026: il Bluetooth parte anche col programma in prova (prima aspettava fino a 10 minuti e la voce andava in wifi).
+        if (!telefono_tentato && giro >= 2 && giro >= telefono_prossimo && !voce_occupata) {
             ponte_chiudi();
             memoria_fase("prima del Bluetooth");
             const bool ok = telefono_avvia(messaggio);
