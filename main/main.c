@@ -4465,6 +4465,7 @@ static int telefono_tentativi, telefono_prossimo;
 #define CONTROLLO_ATTESA_TELEFONO_MS 20000   // quanto aspettare che il telefono si ricolleghi prima di accendere la wifi
 #define CONTROLLO_MASSIMO_MS         35000   // senza rete ne' telefono il controllo si arrende presto (risparmio batteria)
 #define CONTROLLO_DURATA_MS          20000   // dopo la domanda: le risposte, il "visto" e la telemetria possono ancora partire
+#define BT_GRAZIA_VOCE_MS            8000    // 24/12/2026: la voce aspetta il Bluetooth tanto, prima di accendere la wifi (batteria: wifi solo per casi estremi)
 #define TELEFONO_RIPOSO_DOPO_MS      30000   // dopo lo spegnimento dello schermo il Bluetooth resta acceso ancora 30 s
 static uint32_t controllo_ms, controllo_dal;   // l'ultimo controllo fatto; quello in corso (0 = nessuno)
 static bool controllo_mai = true, telefono_visto;
@@ -4618,7 +4619,12 @@ static void ritocco(void *arg)
         // 21/12/2026: il programma in prova tiene la wifi solo per PROVA_WIFI_MS (prova_tiene), non piu' senza limite.
         const bool prova = prova_tiene();
         const bool tenere = scarico_in_corso || wifi_schermo_aperto() || prova;
-        const bool voce_vuole_wifi = voce_occupata && !(voce_in_attesa && schermo_spento);
+        // 24/12/2026: Bluetooth standard. Se il telefono non e' pronto la wifi si accende solo dopo BT_GRAZIA_VOCE_MS di attesa.
+        static uint32_t bt_non_pronto_dal = 0;
+        if (!voce_occupata || telefono_pronto()) bt_non_pronto_dal = 0;
+        else if (!bt_non_pronto_dal) bt_non_pronto_dal = t ? t : 1;
+        const bool bt_in_grazia = bt_non_pronto_dal && (uint32_t)(t - bt_non_pronto_dal) < BT_GRAZIA_VOCE_MS && memoria_abbinato();
+        const bool voce_vuole_wifi = voce_occupata && !(voce_in_attesa && schermo_spento) && !bt_in_grazia;
         // Perche' la radio e' accesa, per la barra in alto (21/12/2026). Ultima la causa piu' generica.
         wifi_motivo = scarico_in_corso || wifi_per_aggiorna ? "aggiorna"
                     : wifi_schermo_aperto() ? "reti"

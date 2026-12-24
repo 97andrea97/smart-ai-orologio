@@ -17,6 +17,8 @@ bool telefono_pronto(void);
 // true durante un trasferimento col telefono (invio fino alla conferma, o un messaggio che sta arrivando): main.c allora non
 // fa dormire il chip. Collegamento a riposo e annuncio non lo vietano piu' (21/12/2026): il controllore dorme e si sveglia da solo.
 bool telefono_occupato(void);
+// Aspetta fino a ms che il telefono sia pronto (collegato, sicuro, iscritto). true se lo e'.  24/12/2026
+bool telefono_attendi_pronto(uint32_t ms);
 // Ritmo del collegamento (21/12/2026): con schermo_spento e senza trasferimenti da qualche secondo chiede al telefono un
 // intervallo largo, se no torna a quello di prima. Da un compito solo (main.c, veglia), a ogni giro.
 void telefono_ritmo(bool schermo_spento);

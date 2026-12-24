@@ -88,6 +88,11 @@ static volatile bool a_riposo = false, sincro = false;
 static volatile bool invio = false;
 
 bool telefono_pronto(void) { return avviato && conn != BLE_HS_CONN_HANDLE_NONE && sicuro && iscritto; }
+bool telefono_attendi_pronto(uint32_t ms)
+{
+    for (uint32_t t = 0; !telefono_pronto() && t < ms; t += 250) vTaskDelay(pdMS_TO_TICKS(250));
+    return telefono_pronto();
+}
 bool telefono_occupato(void)
 {
     if (!avviato || !blocco) return false;

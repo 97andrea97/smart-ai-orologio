@@ -1041,6 +1041,8 @@ ponte_esito_t ponte_manda(const char *json, size_t lung_json, bool attendi, char
         return PONTE_NON_ABBINATO;
     }
     ultimo_telefono = TEL_NON_PROVATO;
+    // 24/12/2026: Bluetooth standard. Telefono abbinato ma non ancora pronto (riaggancio, iscrizione): fino a 8 s di attesa prima della wifi.
+    if (!telefono_pronto() && memoria_abbinato()) telefono_attendi_pronto(8000);
     if (telefono_pronto()) {
         bool riprova;
         const ponte_esito_t e = manda_col_telefono(base, gettone, chiave, json, lung_json, attendi, risposta, cap, &riprova);
