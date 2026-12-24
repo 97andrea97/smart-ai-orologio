@@ -527,6 +527,19 @@ static void errore_voce(const char *origine, const char *testo)
     stato_voce(testo, true);
 }
 
+// Ripiego sulla wifi col solo Bluetooth (24/12/2026, rete_avviso_ripiego): solo per un giro di voce, e dichiarato. Vibra, lo
+// scrive nella fascia e lo segna al PC come errore con la causa. Fuori dalla voce false: il messaggio aspetta il telefono.
+static bool ripiego_wifi(const char *causa)
+{
+    if (!voce_occupata) return false;
+    char riga[128];
+    snprintf(riga, sizeof riga, "voce in wifi: %s", causa);
+    telemetria_errore("bt", riga);
+    vibra(300);
+    stato_voce("Bluetooth non collegato: uso la wifi", true);
+    return true;
+}
+
 // Il pannello della voce con la risposta. `sveglia`: mostra il pannello (risposta arrivata); con lo schermo spento il pannello
 // si apre in memoria e lo schermo NON si riaccende (dal 29/11/2026 solo PWR lo accende): la risposta si vede alla prossima
 // accensione. Senza, cambia solo il testo: un pannello chiuso con Chiudi resta chiuso fino alla risposta.
@@ -4502,7 +4515,8 @@ static void memoria_pile(void)
 // conti a giri, batteria ogni 30 s e tentativi del Bluetooth, restano a tempo). Lo schermo acceso e BOOT lo svegliano subito
 // (sveglia_compiti); dopo un risveglio il giro seguente e' di nuovo a 2 s, cosi' vede la voce appena partita.
 #define RITOCCO_PASSO_MS   2000
-#define RITOCCO_SPENTO_MS  10000
+// V dal 24/12/2026: 30 s (wifi mai accesa da sola, niente da controllare piu' spesso). Polso e tasto svegliano subito comunque.
+#define RITOCCO_SPENTO_MS  (VARIANTE_V ? 30000 : 10000)
 #define RITOCCO_SPENTO_GIRI (RITOCCO_SPENTO_MS / RITOCCO_PASSO_MS)
 
 // Vero se fra il giro di prima (giro - passi) e questo si e' passato un multiplo di n: "giro % n == 0" con passi da piu' di 1.
@@ -4545,6 +4559,7 @@ static void ritocco(void *arg)
             const char *prob = rete_problema();
             if (manc) punto_non_arrivato(manc);
             else if (rete_fase() == RETE_IN_COLLEGAMENTO) punto_non_arrivato(prob ? prob : "Wifi in collegamento...");
+            else if (VARIANTE_V && telefono_abbinato()) punto_non_arrivato("Bluetooth non collegato");
             else if (!rete_attiva()) punto_non_arrivato("Bluetooth non collegato e wifi spenta nelle Impostazioni");
             else punto_non_arrivato("Scollegato: accendi Bluetooth o hotspot (2,4 GHz)");
         }
@@ -4561,19 +4576,24 @@ static void ritocco(void *arg)
         // CONTROLLO_ATTESA_TELEFONO_MS (solo se in questo avvio si e' gia' visto), se no accende la wifi, che poi si rispegne
         // (decisione in fondo al giro). Una richiesta nuova vibra e accende lo schermo come prima (richieste_ricevi).
         if (telefono_pronto()) telefono_visto = true;
+        // Solo Bluetooth (24/12/2026): nella V con un telefono abbinato la wifi non si accende da sola (rete_solo_telefono). Il
+        // controllo aspetta il telefono e basta; la voce passa in wifi solo col ripiego dichiarato, che finisce con la voce.
+        const bool solo_bt = VARIANTE_V && telefono_abbinato();
+        rete_solo_telefono(solo_bt);
+        if (!voce_occupata) rete_fine_ripiego();
         const uint32_t ogni = consumo == CONSUMO_IN_ASCOLTO ? RICHIESTE_SPENTO_OGNI_MS : CONTROLLO_OGNI_MS;
         if (!controllo_dal && giro >= 3 && sbloccato && memoria_abbinato() && !voce_occupata
             && (controllo_mai || t - controllo_ms >= ogni)) {
             controllo_dal = t | 1;
             controllo_mai = false;
         }
-        bool controllo_wifi = in_controllo();
+        bool controllo_wifi = in_controllo() && !solo_bt;
         if (controllo_dal) {
             const uint32_t da = t - controllo_dal;
-            const bool aspetta_telefono = telefono_visto && !telefono_pronto() && da < CONTROLLO_ATTESA_TELEFONO_MS;
-            if (!aspetta_telefono && rete_attiva()) controllo_wifi = true;
+            const bool aspetta_telefono = (telefono_visto || solo_bt) && !telefono_pronto() && da < CONTROLLO_ATTESA_TELEFONO_MS;
+            if (!aspetta_telefono && rete_attiva() && !solo_bt) controllo_wifi = true;
             const uint32_t da_wifi = telefono_visto ? CONTROLLO_ATTESA_TELEFONO_MS + 10000u : 10000u;
-            const bool wifi_a_vuoto = !aspetta_telefono && (!rete_attiva() || (da >= da_wifi && rete_problema() != NULL));
+            const bool wifi_a_vuoto = !aspetta_telefono && (solo_bt || !rete_attiva() || (da >= da_wifi && rete_problema() != NULL));
             if (in_linea_rete() && !voce_occupata) {
                 controllo_fino_ms = t + CONTROLLO_DURATA_MS;
                 controllo_ms = t;
@@ -4618,14 +4638,16 @@ static void ritocco(void *arg)
         // al PC la riaccende (ponte_manda). Col telefono collegato (07/12/2026) i messaggi passano di li'. Wifi spenta dalle
         // Impostazioni (08/12/2026): sempre a riposo, salvo aggiornamento, schermata Wifi e programma in prova.
         // 21/12/2026: il programma in prova tiene la wifi solo per PROVA_WIFI_MS (prova_tiene), non piu' senza limite.
-        const bool prova = prova_tiene();
+        // Col solo Bluetooth il programma in prova non tiene la wifi: lo conferma la prima risposta del PC via telefono.
+        const bool prova = prova_tiene() && !solo_bt;
         const bool tenere = scarico_in_corso || wifi_schermo_aperto() || prova;
         // 24/12/2026: Bluetooth standard. Se il telefono non e' pronto la wifi si accende solo dopo BT_GRAZIA_VOCE_MS di attesa.
         static uint32_t bt_non_pronto_dal = 0;
         if (!voce_occupata || telefono_pronto()) bt_non_pronto_dal = 0;
         else if (!bt_non_pronto_dal) bt_non_pronto_dal = t ? t : 1;
         const bool bt_in_grazia = bt_non_pronto_dal && (uint32_t)(t - bt_non_pronto_dal) < BT_GRAZIA_VOCE_MS && memoria_abbinato();
-        const bool voce_vuole_wifi = voce_occupata && !(voce_in_attesa && schermo_spento) && !bt_in_grazia;
+        const bool voce_vuole_wifi = voce_occupata && !(voce_in_attesa && schermo_spento) && !bt_in_grazia
+                                     && (!solo_bt || rete_in_ripiego());
         // Perche' la radio e' accesa, per la barra in alto (21/12/2026). Ultima la causa piu' generica.
         wifi_motivo = scarico_in_corso || wifi_per_aggiorna ? "aggiorna"
                     : wifi_schermo_aperto() ? "reti"
@@ -4635,7 +4657,7 @@ static void ritocco(void *arg)
                     : !memoria_abbinato() ? "abbinamento"
                     : uxQueueMessagesWaiting(richieste) > 0 ? "messaggio"
                     : rete_attiva() ? "accesa" : "spegne";
-        if (!tenere && (telefono_pronto() || !rete_attiva())) {
+        if (!tenere && (telefono_pronto() || !rete_attiva() || (solo_bt && !rete_in_ripiego()))) {
             rete_dormi();
         } else if (!tenere && !voce_vuole_wifi && !controllo_wifi && !punto_aggiorna_dal && !punto_rileggi_dal && ascolto_s < 0 && uxQueueMessagesWaiting(richieste) == 0) {
             rete_dormi();
@@ -4727,6 +4749,7 @@ void app_main(void)
     seriale_avvia(cambiato_dal_cavo);
     memoria_fase("prima della wifi");
     rete_avvia();
+    rete_avviso_ripiego(ripiego_wifi);
     memoria_fase("dopo la wifi");
     xTaskCreate(dialogo, "dialogo", 8192, NULL, 5, NULL);
     xTaskCreate(ritocco, "ritocco", 4096, NULL, 2, NULL);   // 4096 dal 29/11/2026: cura della batteria e richiesta_t da 160

@@ -86,8 +86,17 @@ static void avvia_annuncio(void);
 static volatile bool a_riposo = false, sincro = false;
 // telefono_manda sta mandando o aspetta la conferma del telefono (un solo scambio alla volta).
 static volatile bool invio = false;
+// Un telefono abbinato e ricordato (24/12/2026): letto dalla memoria all'avvio della pila, vero anche a ogni cifratura riuscita.
+static volatile bool legato = false;
+// Annuncio veloce (24/12/2026): per ANNUNCIO_VELOCE_MS dopo l'avvio, il risveglio dal riposo e ogni scollegamento l'orologio
+// si annuncia ogni 20-30 ms invece che ogni 0,5-0,7 s. Android ricollega un telefono abbinato con una scansione in sottofondo a
+// finestre corte: con l'annuncio lento la trova di rado (decine di secondi), con quello veloce di solito in 1-2 s.
+#define ANNUNCIO_VELOCE_MS 30000
+static volatile uint32_t veloce_fino = 0;
+static uint32_t ora_ms(void);
 
 bool telefono_pronto(void) { return avviato && conn != BLE_HS_CONN_HANDLE_NONE && sicuro && iscritto; }
+bool telefono_abbinato(void) { return avviato && legato; }
 bool telefono_attendi_pronto(uint32_t ms)
 {
     for (uint32_t t = 0; !telefono_pronto() && t < ms; t += 250) vTaskDelay(pdMS_TO_TICKS(250));
@@ -411,6 +420,7 @@ static int evento(struct ble_gap_event *ev, void *arg)
         arrivo.attivo = false;
         xSemaphoreGive(blocco);
         xEventGroupSetBits(eventi, BIT_PERSO);
+        veloce_fino = ora_ms() + ANNUNCIO_VELOCE_MS;   // caduto: il telefono lo ritrova subito
         avvia_annuncio();
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -419,6 +429,7 @@ static int evento(struct ble_gap_event *ev, void *arg)
     case BLE_GAP_EVENT_ENC_CHANGE:
         sicuro = ev->enc_change.status == 0 && ble_gap_conn_find(ev->enc_change.conn_handle, &d) == 0
                  && d.sec_state.encrypted;
+        if (sicuro) legato = true;
         stato = sicuro ? "collegato" : "collegato, non abbinato";
         ESP_LOGI(TAG, "cifratura: esito %d, %s", ev->enc_change.status, sicuro ? "sicura" : "non valida");
         // A ogni ricollegamento riuscito niente avvisi: solo se la cifratura fallisce si dice cosa fare.
@@ -450,7 +461,8 @@ static int evento(struct ble_gap_event *ev, void *arg)
     return 0;
 }
 
-// Annuncio lento (ogni 0,5-0,7 s) per consumare poco: il telefono lo cerca in sottofondo e si ricollega da solo.
+// Annuncio lento (ogni 0,5-0,7 s) per consumare poco: il telefono lo cerca in sottofondo e si ricollega da solo. Nei primi
+// ANNUNCIO_VELOCE_MS (veloce_fino) veloce e a tempo: alla fine (ADV_COMPLETE) riparte quello lento.
 static void avvia_annuncio(void)
 {
     if (a_riposo || conn != BLE_HS_CONN_HANDLE_NONE) return;
@@ -474,9 +486,11 @@ static void avvia_annuncio(void)
         memset(&a, 0, sizeof a);
         a.conn_mode = BLE_GAP_CONN_MODE_UND;
         a.disc_mode = BLE_GAP_DISC_MODE_GEN;
-        a.itvl_min = 800;    // unita' da 0,625 ms: 500 ms
-        a.itvl_max = 1120;   // 700 ms
-        rc = ble_gap_adv_start(indirizzo_tipo, NULL, BLE_HS_FOREVER, &a, evento, NULL);
+        const int32_t resto = (int32_t)(veloce_fino - ora_ms());
+        const bool veloce = resto > 100;
+        a.itvl_min = veloce ? 32 : 800;    // unita' da 0,625 ms: 20 ms o 500 ms
+        a.itvl_max = veloce ? 48 : 1120;   // 30 ms o 700 ms
+        rc = ble_gap_adv_start(indirizzo_tipo, NULL, veloce ? resto : BLE_HS_FOREVER, &a, evento, NULL);
     }
     if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "annuncio non partito: %d", rc);
 }
@@ -486,6 +500,9 @@ static void sincronizzato(void)
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &indirizzo_tipo);
     stato = a_riposo ? "a riposo" : "in attesa del telefono";
+    int n = 0;
+    if (ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &n) == 0 && n > 0) legato = true;
+    veloce_fino = ora_ms() + ANNUNCIO_VELOCE_MS;
     sincro = true;
     avvia_annuncio();
 }
@@ -497,6 +514,7 @@ bool telefono_riposo(bool si)
         if (!a_riposo) return true;
         a_riposo = false;
         if (conn == BLE_HS_CONN_HANDLE_NONE) stato = "in attesa del telefono";
+        veloce_fino = ora_ms() + ANNUNCIO_VELOCE_MS;   // schermo acceso o voce: il telefono deve arrivare in pochi secondi
         avvia_annuncio();
         ESP_LOGI(TAG, "Bluetooth sveglio");
         return true;

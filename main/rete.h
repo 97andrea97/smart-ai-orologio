@@ -90,6 +90,14 @@ bool rete_dorme(void);
 bool rete_attiva(void);
 void rete_imposta_attiva(bool si);
 bool rete_forza(bool si);
+// Solo Bluetooth (24/12/2026, V con un telefono abbinato): con true la wifi non si accende da sola (voce, telemetria, punto):
+// solo per rete_forza, con la schermata Wifi aperta o per un ripiego. Senza telefono pronto ponte_manda aspetta una volta fino a
+// 10 s, poi chiama la funzione data a rete_avviso_ripiego con la causa: se torna true (giro di voce, avviso mostrato e segnato in
+// telemetria) passa dalla wifi, se no dice PONTE_SENZA_RETE. Il ripiego vale fino a rete_fine_ripiego (main.c, a voce finita).
+void rete_solo_telefono(bool si);
+void rete_avviso_ripiego(bool (*cb)(const char *causa));
+bool rete_in_ripiego(void);
+void rete_fine_ripiego(void);
 // Da chiamare ogni paio di secondi (main.c, ritocco): fa partire la scansione diradata quando la sua attesa e' finita.
 // Dopo un giro senza collegamento (hotspot spento) la scansione dopo aspetta 1, 2, 3, poi 5 s (dal 02/12/2026, wifi accesa solo a schermo acceso; prima 3, 5, 10, 20, 30): prima ripartiva subito,
 // con la radio sempre accesa. Un messaggio da mandare la fa partire subito.

@@ -19,6 +19,9 @@ bool telefono_pronto(void);
 bool telefono_occupato(void);
 // Aspetta fino a ms che il telefono sia pronto (collegato, sicuro, iscritto). true se lo e'.  24/12/2026
 bool telefono_attendi_pronto(uint32_t ms);
+// true se un telefono e' abbinato e ricordato (chiavi nella memoria), anche se adesso non e' collegato. false prima dell'avvio
+// della pila. Nella V decide se la wifi puo' accendersi da sola (rete_solo_telefono, 24/12/2026).
+bool telefono_abbinato(void);
 // Ritmo del collegamento (21/12/2026): con schermo_spento e senza trasferimenti da qualche secondo chiede al telefono un
 // intervallo largo, se no torna a quello di prima. Da un compito solo (main.c, veglia), a ogni giro.
 void telefono_ritmo(bool schermo_spento);

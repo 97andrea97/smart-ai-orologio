@@ -200,7 +200,21 @@ static bool in_prova(void)
     return ancora;
 }
 // Un orologio non ancora abbinato tiene la wifi: l'abbinamento passa dal PC, e senza abbinamento il telefono non serve.
-static bool consentita(void) { return attiva || forzata || in_prova() || !memoria_abbinato(); }
+// Solo Bluetooth (24/12/2026, V con telefono abbinato): la wifi si accende solo per un aggiornamento (forzata), con la schermata
+// Wifi aperta o per un ripiego dichiarato a schermo (rete_avviso_ripiego). Il resto aspetta il telefono.
+static volatile bool solo_bt = false;
+static volatile bool schermo_wifi = false;
+static volatile bool ripiego = false;
+static bool (*avviso_ripiego)(const char *causa) = NULL;
+static bool consentita(void)
+{
+    if (solo_bt) return forzata || schermo_wifi || ripiego;
+    return attiva || forzata || in_prova() || !memoria_abbinato();
+}
+void rete_solo_telefono(bool si) { solo_bt = si; }
+void rete_avviso_ripiego(bool (*cb)(const char *causa)) { avviso_ripiego = cb; }
+bool rete_in_ripiego(void) { return ripiego; }
+void rete_fine_ripiego(void) { ripiego = false; }
 static SemaphoreHandle_t interruttore = NULL;
 static volatile uint32_t ultimo_scambio_ms = 0;  // fine dell'ultimo scambio col ponte
 // Collegamento diretto (02/12/2026, "diamo priorita' a farlo funzionare bene col mio hotspot"): all'accensione e a ogni
@@ -598,6 +612,7 @@ void rete_reti_tolte(void)
 
 void rete_pausa(bool si)
 {
+    schermo_wifi = si;   // schermata Wifi aperta: la wifi e' permessa anche col solo Bluetooth
     if (si) {
         rete_sveglia();   // la schermata scandisce: la wifi deve essere accesa (02/12/2026)
         provando_nuova = false;
@@ -956,7 +971,7 @@ const char *ponte_esito_testo(ponte_esito_t e)
                 if (ultimo_telefono == TELEFONO_SENZA_INTERNET) return "Il telefono non raggiunge internet (wifi spenta)";
                 if (ultimo_telefono == TEL_MEMORIA) return "Orologio senza memoria libera: riprova";
                 if (telefono_mancante()) return telefono_mancante();
-                return "Bluetooth non collegato e wifi spenta";
+                return solo_bt ? "Bluetooth non collegato" : "Bluetooth non collegato e wifi spenta";
             }
             if (n_reti == 0) return "Nessuna rete wifi salvata: Impostazioni, Reti wifi";
             if (viste_salvate == 0 || (viste_salvate < 0 && ultimo_rifiuto == WIFI_REASON_NO_AP_FOUND))
@@ -1041,12 +1056,28 @@ ponte_esito_t ponte_manda(const char *json, size_t lung_json, bool attendi, char
         return PONTE_NON_ABBINATO;
     }
     ultimo_telefono = TEL_NON_PROVATO;
-    // 24/12/2026: Bluetooth standard. Telefono abbinato ma non ancora pronto (riaggancio, iscrizione): fino a 8 s di attesa prima della wifi.
-    if (!telefono_pronto() && memoria_abbinato()) telefono_attendi_pronto(8000);
+    // 24/12/2026: Bluetooth standard. Telefono abbinato ma non ancora pronto (riaggancio, iscrizione): fino a 10 s di attesa.
+    // Una volta sola: se l'attesa e' andata a vuoto, per 60 s le richieste dopo non riaspettano (prima ogni richiesta di un
+    // giro di voce aspettava 8 s: 13 s per mandare, 20 per scaricare). Non durante un ripiego, gia' dichiarato.
+    static volatile uint32_t attesa_vana_ms = 0;
+    if (!telefono_pronto() && telefono_abbinato() && !ripiego &&
+        (attesa_vana_ms == 0 || ora_ms() - attesa_vana_ms > 60000)) {
+        attesa_vana_ms = telefono_attendi_pronto(10000) ? 0 : (ora_ms() | 1);
+    }
     if (telefono_pronto()) {
         bool riprova;
         const ponte_esito_t e = manda_col_telefono(base, gettone, chiave, json, lung_json, attendi, risposta, cap, &riprova);
         if (!riprova) { memset(chiave, 0, sizeof chiave); return e; }
+    }
+    // Solo Bluetooth e telefono assente: la wifi solo se chi chiama la dichiara a schermo (giro di voce) e la segna come errore.
+    if (solo_bt && !forzata && !schermo_wifi && !ripiego) {
+        char causa[96];
+        const char *manca = telefono_mancante();
+        if (ultimo_telefono == TELEFONO_NON_CONSEGNATO) snprintf(causa, sizeof causa, "telefono non ha confermato la busta");
+        else if (ultimo_telefono == TELEFONO_SENZA_INTERNET) snprintf(causa, sizeof causa, "telefono senza internet");
+        else snprintf(causa, sizeof causa, "telefono non pronto: %s", manca ? manca : telefono_stato());
+        if (!avviso_ripiego || !avviso_ripiego(causa)) { memset(chiave, 0, sizeof chiave); return PONTE_SENZA_RETE; }
+        ripiego = true;
     }
     // Wifi spenta dalle Impostazioni (08/12/2026): senza telefono il messaggio non parte, e lo dice ponte_esito_testo.
     if (!consentita()) return PONTE_SENZA_RETE;
